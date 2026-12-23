@@ -1,0 +1,38 @@
+# Drimitor
+
+Monitor de CPU, GPU NVIDIA, RAM, consumo, FPS, disco y red para Windows 11, con overlay opcional para juegos.
+
+## Uso
+
+- Ejecuta `target\release\drimitor.exe`.
+- **Ctrl+Shift+F10** activa o desactiva el overlay. El programa debe seguir abierto (puede estar minimizado).
+- `drimitor.exe --dump | more` imprime una lectura de todos los sensores.
+- La configuración se guarda en `%APPDATA%\Drimitor\config.json`.
+
+## Qué requiere administrador
+
+| Dato | Requisitos |
+|---|---|
+| Temperatura de CPU (Intel) y RAM (DDR5, chipset Intel) | Administrador y [PawnIO](https://pawnio.eu/) (`winget install namazso.PawnIO`) |
+| FPS | Administrador |
+| Todo lo demás | Nada |
+
+El programa solo lee sensores: no escribe registros de la CPU ni datos en los módulos de RAM.
+Los FPS salen de los eventos ETW de Windows, sin tocar el proceso del juego.
+
+## Limitaciones
+
+- No mide el consumo de la RAM: la CPU probada informa 0 W y leer el regulador del módulo
+  exigiría escribir en él.
+- El overlay no inyecta código en los juegos, por lo que no se ve sobre pantalla completa
+  *exclusiva*; en ese caso usa "ventana sin bordes".
+- Solo lee la primera GPU NVIDIA.
+
+## Compilar
+
+`.\build.ps1` (o `.\build.ps1 test`). Requiere Rust (`stable-x86_64-pc-windows-gnu`) y `as.exe` y
+`dlltool.exe` de [w64devkit](https://github.com/skeeto/w64devkit) en `%USERPROFILE%\w64devkit\as-only`.
+
+`assets/IntelMSR.bin` y `assets/SmbusI801.bin` son módulos de
+[PawnIO.Modules](https://github.com/namazso/PawnIO.Modules) 0.2.12, sin modificar, con licencia
+LGPL-2.1 (`assets/PawnIO-modules-LICENSE.txt`).
