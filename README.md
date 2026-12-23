@@ -62,3 +62,7 @@ y el resto de w64devkit en `%USERPROFILE%\w64devkit` para incrustar el icono.
 `assets/IntelMSR.bin` y `assets/SmbusI801.bin` son módulos de
 [PawnIO.Modules](https://github.com/namazso/PawnIO.Modules) 0.2.12, sin modificar, con licencia
 LGPL-2.1 (`assets/PawnIO-modules-LICENSE.txt`).
+
+## Licencia
+
+[MIT](LICENSE). Los módulos de PawnIO incluidos en `assets` conservan la suya (LGPL-2.1).
