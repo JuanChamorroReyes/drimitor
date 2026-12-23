@@ -327,7 +327,7 @@ impl Reader {
             disk_w: pdh.add(r"\PhysicalDisk(_Total)\Disk Write Bytes/sec"),
             net_d: pdh.add(r"\Network Interface(*)\Bytes Received/sec"),
             net_u: pdh.add(r"\Network Interface(*)\Bytes Sent/sec"),
-            nvml: Nvml::init().ok(),
+            nvml: Nvml::builder().lib_path(crate::install::system("nvml.dll").as_os_str()).init().ok(),
             msr,
             ram,
             ram_last: (None, vec![]),

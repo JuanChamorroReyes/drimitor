@@ -1,6 +1,7 @@
 //! Preferencias del usuario, guardadas en %APPDATA%\Drimitor\config.json.
 
 use serde::{Deserialize, Serialize};
+use std::io::Write;
 use std::path::PathBuf;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -30,6 +31,7 @@ pub struct Config {
     pub corner: Corner,
     pub scale: f32,
     pub opacity: f32,
+    pub check_updates: bool,
     pub show_fps: bool,
     pub show_cpu: bool,
     pub show_gpu: bool,
@@ -46,6 +48,7 @@ impl Default for Config {
             corner: Corner::TopLeft,
             scale: 1.0,
             opacity: 0.6,
+            check_updates: true,
             show_fps: true,
             show_cpu: true,
             show_gpu: true,
@@ -75,9 +78,18 @@ impl Config {
         let Some(p) = path() else { return };
         if let Some(dir) = p.parent() {
             let _ = std::fs::create_dir_all(dir);
+            // Puede correr como administrador: no se escribe a través de un enlace.
+            if std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_symlink()) {
+                return;
+            }
         }
         if let Ok(s) = serde_json::to_string_pretty(self) {
-            let _ = std::fs::write(p, s);
+            let tmp = p.with_extension("tmp");
+            let _ = std::fs::remove_file(&tmp);
+            let done = std::fs::File::create_new(&tmp).and_then(|mut f| f.write_all(s.as_bytes()));
+            if done.is_ok() {
+                let _ = std::fs::rename(&tmp, p);
+            }
         }
     }
 }

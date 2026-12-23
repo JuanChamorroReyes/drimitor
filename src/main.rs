@@ -2,16 +2,23 @@
 
 mod config;
 mod fps;
+mod install;
+mod net;
 mod overlay;
 mod pawnio;
 mod sensors;
+mod setup;
+mod theme;
 mod ui;
+mod update;
 
 use std::ptr::{null, null_mut};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use windows_sys::Win32::Foundation::*;
+use windows_sys::Win32::Graphics::Dwm::*;
+use windows_sys::Win32::System::LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, SetDefaultDllDirectories};
 use windows_sys::Win32::System::Threading::CreateMutexW;
 use windows_sys::Win32::UI::HiDpi::*;
 use windows_sys::Win32::UI::Shell::{IsUserAnAdmin, ShellExecuteW};
@@ -45,16 +52,65 @@ pub fn level(temp: f64, (high, critical): (f64, f64)) -> Option<Level> {
     }
 }
 
+/// IMAGE_LOAD_CONFIG_DIRECTORY64 con DependentLoadFlags = LOAD_LIBRARY_SEARCH_SYSTEM32:
+/// Windows busca las DLL solo en System32 y nunca junto al .exe, donde alguien podría
+/// dejar una falsa. El enlazador GNU no la declara; lo hace `tools/harden.ps1`.
+#[repr(C, align(16))]
+struct LoadConfig {
+    size: u32,
+    magic: [u8; 8],
+    zero: [u8; 0x42],
+    dependent_load_flags: u16,
+    rest: [u8; 0xF0],
+}
+
+#[used]
+static LOAD_CONFIG: LoadConfig = LoadConfig {
+    size: 0x140,
+    magic: *b"DRIMLOAD",
+    zero: [0; 0x42],
+    dependent_load_flags: LOAD_LIBRARY_SEARCH_SYSTEM32 as u16,
+    rest: [0; 0xF0],
+};
+const _: () = assert!(std::mem::offset_of!(LoadConfig, dependent_load_flags) == 0x4E && size_of::<LoadConfig>() == 0x140);
+
 #[derive(Default)]
 pub struct Shared {
     pub state: Mutex<sensors::State>,
     pub config: Mutex<config::Config>,
     pub ctx: OnceLock<eframe::egui::Context>,
     pub hotkey_failed: AtomicBool,
+    pub update: Mutex<update::Phase>,
 }
 
 pub fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
+}
+
+pub fn find_window(class: &[u16], title: Option<&[u16]>) -> HWND {
+    unsafe { FindWindowW(class.as_ptr(), title.map_or(null(), |t| t.as_ptr())) }
+}
+
+/// Clase de las ventanas de winit: buscar solo por título encontraría también la
+/// carpeta «Drimitor» abierta en el Explorador.
+fn our_window(title: &[u16]) -> HWND {
+    find_window(&wide("Window Class"), Some(title))
+}
+
+pub fn window_exists(title: &[u16]) -> bool {
+    !our_window(title).is_null()
+}
+
+/// Esquinas redondeadas de Windows 11 en ventanas sin marco.
+pub fn round_corners(title: &str) -> bool {
+    let w = our_window(&wide(title));
+    if w.is_null() {
+        return false;
+    }
+    let round = DWMWCP_ROUND;
+    let attr = DWMWA_WINDOW_CORNER_PREFERENCE as u32;
+    unsafe { DwmSetWindowAttribute(w, attr, (&raw const round).cast(), 4) };
+    true
 }
 
 pub fn is_admin() -> bool {
@@ -109,13 +165,32 @@ fn dump() {
 }
 
 fn main() -> eframe::Result {
-    if std::env::args().any(|a| a == "--dump") {
+    // Lo mismo para las DLL que se cargan ya en marcha.
+    unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) };
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let has = |name: &str| args.iter().any(|a| a == name);
+    if has("--dump") {
         dump();
         return Ok(());
     }
+    if args.first().is_some_and(|a| a == "--apply") {
+        std::process::exit(install::apply(&args[1..]));
+    }
+    if has("--uninstall") {
+        return setup::run(setup::Mode::Uninstall);
+    }
+    if has("--update") {
+        return setup::run(setup::Mode::Update);
+    }
+    // El mismo .exe es el instalador cuando se llama Drimitor-Setup-x.y.z.exe.
+    let name = std::env::current_exe().ok();
+    let name = name.as_deref().and_then(|p| p.file_name()).unwrap_or_default();
+    if has("--setup") || name.to_string_lossy().to_lowercase().contains("setup") {
+        return setup::run(setup::Mode::Install);
+    }
     if !acquire_instance() {
         unsafe {
-            let w = FindWindowW(null(), wide(TITLE).as_ptr());
+            let w = our_window(&wide(TITLE));
             if !w.is_null() {
                 ShowWindow(w, SW_RESTORE);
                 SetForegroundWindow(w);
@@ -137,14 +212,19 @@ fn main() -> eframe::Result {
     std::thread::spawn(move || sensors::run(s));
     let s = shared.clone();
     std::thread::spawn(move || overlay::run(s));
+    let s = shared.clone();
+    std::thread::spawn(move || update::watch(s));
+    let minimized = has("--minimized");
 
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
-            .with_inner_size([1000.0, 760.0])
-            .with_min_inner_size([760.0, 480.0]),
+            .with_icon(theme::icon())
+            .with_decorations(false)
+            .with_inner_size([1000.0, 810.0])
+            .with_min_inner_size([880.0, 480.0]),
         ..Default::default()
     };
-    let r = eframe::run_native(TITLE, options, Box::new(move |cc| Ok(Box::new(ui::App::new(cc, shared)))));
+    let r = eframe::run_native(TITLE, options, Box::new(move |cc| Ok(Box::new(ui::App::new(cc, shared, minimized)))));
     if is_admin() {
         fps::stop();
     }

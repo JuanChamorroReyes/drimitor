@@ -1,0 +1,39 @@
+# Pruebas en cada cambio y busqueda semanal de dependencias vulnerables.
+name: Comprobar
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "0 12 * * 1"
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: pwsh
+env:
+  RUSTUP_TOOLCHAIN: 1.100.1-x86_64-pc-windows-gnu
+jobs:
+  pruebas:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --component clippy
+      - run: cargo clippy --release --locked -- -D warnings
+      - run: cargo test --locked
+      - run: cargo build --release --locked
+      - run: ./tools/harden.ps1 target/release/drimitor.exe
+      - run: ./tools/test-dll.ps1 target/release/drimitor.exe
+  dependencias:
+    runs-on: ubuntu-latest
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal
+      - run: cargo install cargo-audit --locked
+      - run: cargo audit

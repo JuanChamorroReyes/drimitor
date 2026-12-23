@@ -15,6 +15,10 @@ use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
+pub const CLASS: &str = "DrimitorOverlay";
+/// El instalador lo envía para cerrar el programa antes de reemplazarlo.
+pub const WM_QUIT_APP: u32 = WM_APP + 1;
+
 type Rgb = [u8; 3];
 const INK: Rgb = [0xEF, 0xEF, 0xEF];
 const COLS: usize = 4;
@@ -249,7 +253,7 @@ unsafe fn draw(hwnd: HWND, rows: &[Row], cfg: &Config, mon: HMONITOR) {
 
 pub fn run(shared: Arc<Shared>) {
     unsafe {
-        let class = wide("DrimitorOverlay");
+        let class = wide(CLASS);
         let inst = GetModuleHandleW(null());
         let mut wc: WNDCLASSW = std::mem::zeroed();
         wc.lpfnWndProc = Some(DefWindowProcW);
@@ -285,6 +289,9 @@ pub fn run(shared: Arc<Shared>) {
                 if let Some(ctx) = shared.ctx.get() {
                     ctx.request_repaint();
                 }
+            } else if msg.hwnd == hwnd && msg.message == WM_QUIT_APP {
+                crate::fps::stop();
+                std::process::exit(0);
             } else if msg.message != WM_TIMER || !msg.hwnd.is_null() {
                 DispatchMessageW(&msg);
                 continue;

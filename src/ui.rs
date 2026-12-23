@@ -3,17 +3,13 @@
 use crate::config::{Config, Corner};
 use crate::pawnio::Status;
 use crate::sensors::{HISTORY, Info, Sample};
+use crate::theme::{self, ACCENT, ICE, GRID, MUTED, SURFACE, heading};
+use crate::update::{self, Phase};
 use crate::{Shared, level};
-use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, RichText, Sense, Stroke, Ui, vec2};
+use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, RichText, Sense, Stroke, Ui, ViewportCommand, vec2};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Instant;
-
-const PAGE: Color32 = Color32::from_rgb(0x10, 0x10, 0x10);
-const SURFACE: Color32 = Color32::from_rgb(0x19, 0x19, 0x19);
-const GRID: Color32 = Color32::from_rgb(0x2E, 0x2E, 0x2E);
-const INK: Color32 = Color32::from_rgb(0xEF, 0xEF, 0xEF);
-const MUTED: Color32 = Color32::from_rgb(0x9C, 0x9C, 0x9C);
 
 const fn rgb(c: [u8; 3]) -> Color32 {
     Color32::from_rgb(c[0], c[1], c[2])
@@ -21,6 +17,9 @@ const fn rgb(c: [u8; 3]) -> Color32 {
 const CPU: Color32 = rgb(crate::CPU_COLOR);
 const GPU: Color32 = rgb(crate::GPU_COLOR);
 const RAM: Color32 = rgb(crate::RAM_COLOR);
+
+/// Alto de la barra superior.
+const BAR: f32 = 48.0;
 
 const INSTALL_CMD: &str = "winget install namazso.PawnIO";
 
@@ -35,23 +34,32 @@ pub struct App {
     shared: Arc<Shared>,
     tab: Tab,
     admin: bool,
+    logo: egui::TextureHandle,
+    minimize: bool,
+    rounded: bool,
+    /// Versión que el usuario prefirió dejar para luego.
+    later: Option<String>,
+    banner: Option<Phase>,
 }
 
 type History = Vec<(Instant, Sample)>;
 type Series = (&'static str, Color32, fn(&Sample) -> Option<f64>);
 
 impl App {
-    pub fn new(cc: &eframe::CreationContext<'_>, shared: Arc<Shared>) -> Self {
-        cc.egui_ctx.set_theme(egui::Theme::Dark);
-        cc.egui_ctx.all_styles_mut(|s| {
-            s.visuals.panel_fill = PAGE;
-            s.visuals.override_text_color = Some(INK);
-            s.visuals.selection.bg_fill = Color32::from_rgb(0x1B, 0x64, 0xBE);
-            s.spacing.item_spacing = vec2(10.0, 8.0);
-            s.spacing.button_padding = vec2(10.0, 5.0);
-        });
+    pub fn new(cc: &eframe::CreationContext<'_>, shared: Arc<Shared>, minimize: bool) -> Self {
+        theme::apply(&cc.egui_ctx);
         let _ = shared.ctx.set(cc.egui_ctx.clone());
-        Self { shared, tab: Tab::Panel, admin: crate::is_admin() }
+        Self {
+            tab: Tab::Panel,
+            admin: crate::is_admin(),
+            logo: theme::logo(&cc.egui_ctx, true),
+            minimize,
+            rounded: false,
+            later: None,
+            banner: None,
+            shared,
+        }
+
     }
 }
 
@@ -60,22 +68,25 @@ impl eframe::App for App {
         let before = self.shared.config.lock().unwrap().clone();
         let mut cfg = before.clone();
 
-        egui::CentralPanel::default().show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.selectable_value(&mut self.tab, Tab::Panel, "Panel");
-                ui.selectable_value(&mut self.tab, Tab::Sensors, "Sensores");
-                ui.selectable_value(&mut self.tab, Tab::Overlay, "Overlay y ajustes");
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.checkbox(&mut cfg.overlay_enabled, "Overlay (Ctrl+Shift+F10)");
-                });
-            });
-            ui.add_space(4.0);
+        if std::mem::take(&mut self.minimize) {
+            ui.ctx().send_viewport_cmd(ViewportCommand::Minimized(true));
+        }
+        if !self.rounded {
+            self.rounded = crate::round_corners(crate::TITLE);
+        }
+        let full = ui.max_rect();
+        let (bar, body) = full.split_top_bottom_at_y(full.top() + BAR);
+        ui.painter().rect_filled(full, 0.0, theme::PAGE);
+        self.title_bar(ui, bar, &mut cfg);
+        ui.scope_builder(egui::UiBuilder::new().max_rect(body.shrink2(vec2(12.0, 10.0))), |ui| {
+            self.update_banner(ui);
             egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| match self.tab {
                 Tab::Panel => self.panel(ui),
                 Tab::Sensors => self.sensors(ui),
                 Tab::Overlay => self.settings(ui, &mut cfg),
             });
         });
+        resize_edges(ui, full);
 
         if cfg != before {
             *self.shared.config.lock().unwrap() = cfg.clone();
@@ -90,6 +101,149 @@ impl eframe::App for App {
 }
 
 impl App {
+    /// Barra propia en lugar de la de Windows: logo, pestañas y botones de ventana.
+    fn title_bar(&mut self, ui: &mut Ui, bar: Rect, cfg: &mut Config) {
+        ui.painter().rect_filled(bar, 0.0, SURFACE);
+        ui.painter().hline(bar.x_range(), bar.bottom(), Stroke::new(1.0, GRID));
+        let maximized = ui.input(|i| i.viewport().maximized.unwrap_or(false));
+        // Va antes que los botones para quedar por debajo de ellos.
+        let drag = ui.interact(bar, egui::Id::unique("bar"), Sense::click_and_drag());
+        if drag.double_clicked() {
+            ui.ctx().send_viewport_cmd(ViewportCommand::Maximized(!maximized));
+        } else if drag.drag_started_by(egui::PointerButton::Primary) {
+            ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
+        }
+
+        let mut right = bar.right();
+        for (id, (button, name)) in [
+            (WindowButton::Close, "Cerrar"),
+            (WindowButton::Maximize(maximized), if maximized { "Restaurar" } else { "Maximizar" }),
+            (WindowButton::Minimize, "Minimizar"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let r = Rect::from_min_max(Pos2::new(right - 46.0, bar.top()), Pos2::new(right, bar.bottom()));
+            right = r.left();
+            window_button(ui, id, r, button, name);
+        }
+
+        let content = Rect::from_min_max(bar.min + vec2(12.0, 0.0), Pos2::new(right - 10.0, bar.bottom()));
+        let layout = egui::Layout::left_to_right(egui::Align::Center);
+        ui.scope_builder(egui::UiBuilder::new().max_rect(content).layout(layout), |ui| {
+            ui.add(egui::Image::new(&self.logo).fit_to_exact_size(vec2(32.0, 32.0)));
+            ui.add(egui::Label::new(heading("Drimitor", 18.0)).selectable(false));
+            ui.add_space(12.0);
+            ui.selectable_value(&mut self.tab, Tab::Panel, "Panel");
+            ui.selectable_value(&mut self.tab, Tab::Sensors, "Sensores");
+            ui.selectable_value(&mut self.tab, Tab::Overlay, "Overlay y ajustes");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                // Acoplada a un lado, la ventana puede quedar muy angosta; sigue en su pestaña.
+                if ui.available_width() > 90.0 {
+                    ui.checkbox(&mut cfg.overlay_enabled, "Overlay").on_hover_text("Ctrl+Shift+F10");
+                }
+            });
+        });
+    }
+
+    /// Aviso de versión nueva, que se despliega y se recoge con suavidad.
+    fn update_banner(&mut self, ui: &mut Ui) {
+        let phase = self.shared.update.lock().unwrap().clone();
+        let show = match &phase {
+            Phase::Available(r) | Phase::Failed(r, _) => self.later.as_deref() != Some(&r.version),
+            Phase::Downloading(..) | Phase::Installing => true,
+            _ => false,
+        };
+        if show {
+            self.banner = Some(phase);
+        }
+        let t = ui.ctx().animate_bool_with_time(egui::Id::unique("banner"), show, 0.3);
+        if t == 0.0 {
+            self.banner = None;
+        }
+        let Some(phase) = self.banner.clone() else { return };
+        let full = ui.available_rect_before_wrap();
+        const HEIGHT: f32 = 78.0;
+        let (rect, _) = ui.allocate_exact_size(vec2(full.width(), HEIGHT * t), Sense::hover());
+        let inner = Rect::from_min_size(rect.min - vec2(0.0, HEIGHT * (1.0 - t)), vec2(rect.width(), HEIGHT));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
+            ui.set_clip_rect(rect.intersect(ui.clip_rect()));
+            ui.multiply_opacity(t);
+            ui.painter().rect_filled(inner, 10.0, Color32::from_rgb(0x0F, 0x27, 0x47));
+            ui.painter().rect_stroke(inner, 10.0, (1.0, ACCENT), egui::StrokeKind::Inside);
+            let body = inner.shrink2(vec2(18.0, 10.0));
+            ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| match &phase {
+                Phase::Available(_) | Phase::Failed(..) => {
+                    let (r, error) = match &phase {
+                        Phase::Failed(r, e) => (r.clone(), Some(e.clone())),
+                        Phase::Available(r) => (r.clone(), None),
+                        _ => return,
+                    };
+                    let action = if error.is_some() { "Reintentar" } else { "Actualizar" };
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if theme::primary(ui, action, 120.0).clicked() {
+                            update::install(&self.shared, r.clone());
+                        }
+                        if ui.button("Más tarde").clicked() {
+                            self.later = Some(r.version.clone());
+                        }
+                        ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                            ui.add_space(6.0);
+                            if let Some(e) = error {
+                                ui.label(heading("No se pudo actualizar", 16.0));
+                                ui.add(egui::Label::new(RichText::new(e).color(MUTED)).truncate());
+                                return;
+                            }
+                            ui.label(heading(format!("Hay una versión nueva: Drimitor {}", r.version), 16.0));
+                            let first = r.notes.lines().filter(|l| !l.starts_with('#')).map(|l| l.trim_start_matches(['-', '*', ' ']))
+                                .find(|l| !l.is_empty()).unwrap_or("Incluye mejoras y correcciones.");
+                            let l = ui.add(egui::Label::new(RichText::new(first).color(MUTED)).truncate());
+                            if r.notes.lines().count() > 1 {
+                                l.on_hover_text(&r.notes);
+                            }
+                        });
+                    });
+                }
+                Phase::Downloading(r, p) => {
+                    ui.add_space(6.0);
+                    ui.label(heading(format!("Descargando Drimitor {}… {:.0} %", r.version, *p * 100.0), 15.0));
+                    ui.add_space(4.0);
+                    theme::progress(ui, *p);
+                }
+                _ => {
+                    ui.add_space(6.0);
+                    ui.label(heading("Preparando la actualización…", 15.0));
+                    ui.label(RichText::new("Drimitor se cerrará y volverá a abrirse solo.").color(MUTED));
+                }
+            });
+        });
+    }
+
+    fn update_settings(&mut self, ui: &mut Ui, cfg: &mut Config) {
+        card(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(heading("Actualizaciones", 15.0));
+            ui.checkbox(&mut cfg.check_updates, "Avisarme cuando haya una versión nueva");
+            ui.horizontal(|ui| {
+                let phase = self.shared.update.lock().unwrap().clone();
+                let busy = matches!(phase, Phase::Checking | Phase::Downloading(..) | Phase::Installing);
+                if ui.add_enabled(!busy, egui::Button::new("Buscar ahora")).clicked() {
+                    self.later = None;
+                    update::check(&self.shared, true);
+                }
+                let status = match phase {
+                    Phase::Checking => "Buscando…".to_string(),
+                    Phase::UpToDate => "Tienes la última versión.".into(),
+                    Phase::Available(r) => format!("Disponible la versión {}.", r.version),
+                    Phase::Error(e) | Phase::Failed(_, e) => e,
+                    _ => String::new(),
+                };
+                ui.label(RichText::new(status).color(ICE));
+            });
+            ui.label(RichText::new(format!("Versión instalada: {}", update::CURRENT)).color(MUTED));
+        });
+    }
+
     fn panel(&self, ui: &mut Ui) {
         let (now, history, info, status) = {
             let st = self.shared.state.lock().unwrap();
@@ -146,7 +300,7 @@ impl App {
                         if ui.button("Reiniciar como administrador").clicked()
                             && crate::relaunch_as_admin()
                         {
-                            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                            ui.ctx().send_viewport_cmd(ViewportCommand::Close);
                         }
                     }
                     Status::Error(e) => {
@@ -199,10 +353,10 @@ impl App {
         });
     }
 
-    fn settings(&self, ui: &mut Ui, cfg: &mut Config) {
+    fn settings(&mut self, ui: &mut Ui, cfg: &mut Config) {
         card(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.strong("Overlay para juegos");
+            ui.label(heading("Overlay para juegos", 14.5));
             ui.checkbox(&mut cfg.overlay_enabled, "Activar overlay");
             if self.shared.hotkey_failed.load(Ordering::Relaxed) {
                 ui.label("Atención: otro programa ya usa Ctrl+Shift+F10; activa el overlay desde aquí.");
@@ -248,7 +402,7 @@ impl App {
         });
         card(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.strong("Lectura de sensores");
+            ui.label(heading("Lectura de sensores", 14.5));
             ui.horizontal(|ui| {
                 ui.label("Actualizar cada");
                 for (ms, n) in [(500, "0,5 s"), (1000, "1 s"), (2000, "2 s")] {
@@ -256,6 +410,80 @@ impl App {
                 }
             });
         });
+        self.update_settings(ui, cfg);
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum WindowButton {
+    Minimize,
+    Maximize(bool),
+    Close,
+}
+
+fn window_button(ui: &mut Ui, id: usize, rect: Rect, button: WindowButton, name: &str) {
+    let r = ui.interact(rect, egui::Id::unique(("window", id)), Sense::click());
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
+    let t = ui.ctx().animate_bool_with_time(r.id, r.hovered() || r.has_focus(), 0.12);
+    let hot = if button == WindowButton::Close { Color32::from_rgb(0xC4, 0x3A, 0x48) } else { GRID };
+    let p = ui.painter();
+    p.rect_filled(rect, 0.0, hot.gamma_multiply(t));
+    let line = Stroke::new(1.3, MUTED.lerp_to_gamma(theme::INK, t));
+    let (c, d) = (rect.center(), 5.0);
+    match button {
+        WindowButton::Minimize => {
+            p.hline(c.x - d..=c.x + d, c.y, line);
+        }
+        WindowButton::Maximize(false) => {
+            p.rect_stroke(Rect::from_center_size(c, vec2(2.0 * d, 2.0 * d)), 2.0, line, egui::StrokeKind::Middle);
+        }
+        WindowButton::Maximize(true) => {
+            p.rect_stroke(Rect::from_center_size(c + vec2(-1.5, 1.5), vec2(8.0, 8.0)), 1.5, line, egui::StrokeKind::Middle);
+            p.line(vec![c + vec2(-2.0, -5.0), c + vec2(5.0, -5.0), c + vec2(5.0, 2.0)], line);
+        }
+        WindowButton::Close => {
+            for s in [-1.0, 1.0] {
+                p.line_segment([c + vec2(-d, -d * s), c + vec2(d, d * s)], line);
+            }
+        }
+    }
+    if r.clicked() {
+        ui.ctx().send_viewport_cmd(match button {
+            WindowButton::Minimize => ViewportCommand::Minimized(true),
+            WindowButton::Maximize(on) => ViewportCommand::Maximized(!on),
+            WindowButton::Close => ViewportCommand::Close,
+        });
+    }
+    r.on_hover_text(name);
+}
+
+/// Sin el marco de Windows, los bordes para cambiar el tamaño los pone Drimitor.
+fn resize_edges(ui: &mut Ui, full: Rect) {
+    use egui::{CursorIcon as C, ResizeDirection as D};
+    if ui.input(|i| i.viewport().maximized.unwrap_or(false)) {
+        return;
+    }
+    let (l, r, t, b) = (full.left(), full.right(), full.top(), full.bottom());
+    let (e, k) = (5.0, 12.0);
+    let zone = |x0, y0, x1, y1| Rect::from_min_max(Pos2::new(x0, y0), Pos2::new(x1, y1));
+    // Las esquinas van al final para quedar por encima de los lados.
+    for (i, (rect, dir, cursor)) in [
+        (zone(l, t, l + e, b), D::West, C::ResizeWest),
+        (zone(r - e, t, r, b), D::East, C::ResizeEast),
+        (zone(l, t, r, t + e), D::North, C::ResizeNorth),
+        (zone(l, b - e, r, b), D::South, C::ResizeSouth),
+        (zone(l, t, l + k, t + e), D::NorthWest, C::ResizeNorthWest),
+        (zone(r - k, t, r, t + e), D::NorthEast, C::ResizeNorthEast),
+        (zone(l, b - k, l + k, b), D::SouthWest, C::ResizeSouthWest),
+        (zone(r - k, b - k, r, b), D::SouthEast, C::ResizeSouthEast),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let resp = ui.interact(rect, egui::Id::unique(("edge", i)), Sense::drag()).on_hover_cursor(cursor);
+        if resp.drag_started() {
+            ui.ctx().send_viewport_cmd(ViewportCommand::BeginResize(dir));
+        }
     }
 }
 
@@ -323,7 +551,7 @@ fn stat_card(
         ui.spacing_mut().item_spacing.y = 4.0;
         ui.horizontal(|ui| {
             swatch(ui, color);
-            ui.strong(title);
+            ui.label(heading(title, 14.5));
             ui.add(egui::Label::new(RichText::new(model).color(MUTED).small()).truncate());
         });
         ui.horizontal(|ui| {
@@ -354,7 +582,7 @@ fn chart(ui: &mut Ui, title: &str, unit: &str, min_top: f64, hist: &History, ser
     card(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
-            ui.strong(format!("{title} ({unit})"));
+            ui.label(heading(format!("{title} ({unit})"), 14.5));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 for (name, color, get) in series.iter().rev() {
                     let v = hist.last().and_then(|h| get(&h.1));
@@ -418,7 +646,7 @@ fn chart(ui: &mut Ui, title: &str, unit: &str, min_top: f64, hist: &History, ser
 fn cores(ui: &mut Ui, s: &Sample) {
     card(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.strong("Uso por hilo de CPU");
+        ui.label(heading("Uso por hilo de CPU", 14.5));
         for row in s.cores.chunks(8).enumerate() {
             ui.columns(8, |cols| {
                 for (i, (ui, c)) in cols.iter_mut().zip(row.1).enumerate() {
