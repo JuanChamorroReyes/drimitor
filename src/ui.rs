@@ -170,56 +170,62 @@ impl App {
         const HEIGHT: f32 = 78.0;
         let (rect, _) = ui.allocate_exact_size(vec2(full.width(), HEIGHT * t), Sense::hover());
         let inner = Rect::from_min_size(rect.min - vec2(0.0, HEIGHT * (1.0 - t)), vec2(rect.width(), HEIGHT));
-        ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
-            ui.set_clip_rect(rect.intersect(ui.clip_rect()));
-            ui.multiply_opacity(t);
-            ui.painter().rect_filled(inner, 10.0, Color32::from_rgb(0x0F, 0x27, 0x47));
-            ui.painter().rect_stroke(inner, 10.0, (1.0, ACCENT), egui::StrokeKind::Inside);
-            let body = inner.shrink2(vec2(18.0, 10.0));
-            ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| match &phase {
-                Phase::Available(_) | Phase::Failed(..) => {
-                    let (r, error) = match &phase {
-                        Phase::Failed(r, e) => (r.clone(), Some(e.clone())),
-                        Phase::Available(r) => (r.clone(), None),
-                        _ => return,
-                    };
-                    let action = if error.is_some() { "Reintentar" } else { "Actualizar" };
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if theme::primary(ui, action, 120.0).clicked() {
-                            update::install(&self.shared, r.clone());
+        // La separación con lo de abajo también se despliega poco a poco.
+        ui.add_space(-ui.spacing().item_spacing.y * (1.0 - t));
+        // Hijo suelto: el sitio ya está reservado y no debe mover lo que sigue.
+        let ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(inner));
+        ui.set_clip_rect(rect.intersect(ui.clip_rect()));
+        ui.multiply_opacity(t);
+        ui.painter().rect_filled(inner, 10.0, Color32::from_rgb(0x0F, 0x27, 0x47));
+        ui.painter().rect_stroke(inner, 10.0, (1.0, ACCENT), egui::StrokeKind::Inside);
+        let body = inner.shrink2(vec2(14.0, 10.0));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| match &phase {
+            Phase::Available(_) | Phase::Failed(..) => {
+                let (r, error) = match &phase {
+                    Phase::Failed(r, e) => (r.clone(), Some(e.clone())),
+                    Phase::Available(r) => (r.clone(), None),
+                    _ => return,
+                };
+                let action = if error.is_some() { "Reintentar" } else { "Actualizar" };
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if theme::primary(ui, action, 120.0).clicked() {
+                        update::install(&self.shared, r.clone());
+                    }
+                    if ui.button("Más tarde").clicked() {
+                        self.later = Some(r.version.clone());
+                    }
+                    ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                        // Las dos líneas, centradas igual que los botones.
+                        let line = |font: &FontId| ui.fonts_mut(|f| f.row_height(font));
+                        let text = line(&theme::title(16.0)) + line(&FontId::proportional(14.0));
+                        ui.spacing_mut().item_spacing.y = 3.0;
+                        ui.add_space((body.height() - text - 3.0) / 2.0);
+                        if let Some(e) = error {
+                            ui.label(heading("No se pudo actualizar", 16.0));
+                            ui.add(egui::Label::new(RichText::new(e).color(MUTED)).truncate());
+                            return;
                         }
-                        if ui.button("Más tarde").clicked() {
-                            self.later = Some(r.version.clone());
+                        ui.label(heading(format!("Hay una versión nueva: Drimitor {}", r.version), 16.0));
+                        let first = r.notes.lines().filter(|l| !l.starts_with('#')).map(|l| l.trim_start_matches(['-', '*', ' ']))
+                            .find(|l| !l.is_empty()).unwrap_or("Incluye mejoras y correcciones.");
+                        let l = ui.add(egui::Label::new(RichText::new(first).color(MUTED)).truncate());
+                        if r.notes.lines().count() > 1 {
+                            l.on_hover_text(&r.notes);
                         }
-                        ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
-                            ui.add_space(6.0);
-                            if let Some(e) = error {
-                                ui.label(heading("No se pudo actualizar", 16.0));
-                                ui.add(egui::Label::new(RichText::new(e).color(MUTED)).truncate());
-                                return;
-                            }
-                            ui.label(heading(format!("Hay una versión nueva: Drimitor {}", r.version), 16.0));
-                            let first = r.notes.lines().filter(|l| !l.starts_with('#')).map(|l| l.trim_start_matches(['-', '*', ' ']))
-                                .find(|l| !l.is_empty()).unwrap_or("Incluye mejoras y correcciones.");
-                            let l = ui.add(egui::Label::new(RichText::new(first).color(MUTED)).truncate());
-                            if r.notes.lines().count() > 1 {
-                                l.on_hover_text(&r.notes);
-                            }
-                        });
                     });
-                }
-                Phase::Downloading(r, p) => {
-                    ui.add_space(6.0);
-                    ui.label(heading(format!("Descargando Drimitor {}… {:.0} %", r.version, *p * 100.0), 15.0));
-                    ui.add_space(4.0);
-                    theme::progress(ui, *p);
-                }
-                _ => {
-                    ui.add_space(6.0);
-                    ui.label(heading("Preparando la actualización…", 15.0));
-                    ui.label(RichText::new("Drimitor se cerrará y volverá a abrirse solo.").color(MUTED));
-                }
-            });
+                });
+            }
+            Phase::Downloading(r, p) => {
+                ui.add_space(6.0);
+                ui.label(heading(format!("Descargando Drimitor {}… {:.0} %", r.version, *p * 100.0), 15.0));
+                ui.add_space(4.0);
+                theme::progress(ui, *p);
+            }
+            _ => {
+                ui.add_space(6.0);
+                ui.label(heading("Preparando la actualización…", 15.0));
+                ui.label(RichText::new("Drimitor se cerrará y volverá a abrirse solo.").color(MUTED));
+            }
         });
     }
 
