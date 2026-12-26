@@ -3,11 +3,12 @@
 //! No inyecta nada en el juego. A cambio, no se ve sobre el modo de pantalla
 //! completa *exclusiva* de juegos antiguos; ahí hay que usar "ventana sin bordes".
 
-use crate::config::{Config, Corner};
-use crate::sensors::Sample;
-use crate::{Shared, level, wide};
+use crate::config::Config;
+use crate::layout::{self, Block, INK, Rgb};
+use crate::{Shared, wide};
 use std::ptr::{null, null_mut};
 use std::sync::Arc;
+use std::time::Instant;
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -18,84 +19,6 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 pub const CLASS: &str = "DrimitorOverlay";
 /// El instalador lo envía para cerrar el programa antes de reemplazarlo.
 pub const WM_QUIT_APP: u32 = WM_APP + 1;
-
-type Rgb = [u8; 3];
-const INK: Rgb = [0xEF, 0xEF, 0xEF];
-const COLS: usize = 4;
-
-struct Row {
-    label: &'static str,
-    color: Rgb,
-    cells: Vec<(String, Rgb)>,
-    /// Texto que ocupa las columnas restantes (memorias).
-    tail: Option<String>,
-}
-
-fn rows(s: &Sample, c: &Config) -> Vec<Row> {
-    let n = |v: Option<f64>, unit: &str| match v {
-        Some(v) => format!("{v:.0}{unit}"),
-        None => format!("–{unit}"),
-    };
-    let ghz = |v: Option<f64>| v.map_or("– GHz".into(), |v| format!("{:.1} GHz", v / 1000.0));
-    let temp = |v: Option<f64>, limits| {
-        (n(v, "°C"), v.and_then(|v| level(v, limits)).map_or(INK, |l| l.color))
-    };
-    let g = &s.gpu;
-    let mut out = vec![];
-    if c.show_fps && let Some(fps) = s.fps {
-        out.push(Row {
-            label: "FPS",
-            color: INK,
-            cells: vec![(format!("{fps:.0}"), INK)],
-            tail: Some(format!("{:.1} ms", 1000.0 / fps)),
-        });
-    }
-    if c.show_cpu {
-        out.push(Row {
-            label: "CPU",
-            color: crate::CPU_COLOR,
-            cells: vec![
-                (n(s.cpu_usage, "%"), INK),
-                temp(s.cpu_temp, crate::CPU_LIMITS),
-                (n(s.cpu_power, " W"), INK),
-                (ghz(s.cpu_mhz), INK),
-            ],
-            tail: None,
-        });
-    }
-    if c.show_gpu {
-        out.push(Row {
-            label: "GPU",
-            color: crate::GPU_COLOR,
-            cells: vec![
-                (n(g.usage, "%"), INK),
-                temp(g.temp, crate::GPU_LIMITS),
-                (n(g.power, " W"), INK),
-                (ghz(g.core_mhz), INK),
-            ],
-            tail: None,
-        });
-    }
-    let mut mem = |label, color, used: f64, total: f64, t: Option<f64>| {
-        let mut cells = vec![(n(Some(used / total * 100.0), "%"), INK)];
-        cells.extend(t.map(|_| temp(t, crate::RAM_LIMITS)));
-        out.push(Row {
-            label,
-            color,
-            cells,
-            tail: Some(format!("{used:.1} / {total:.1} GB")),
-        })
-    };
-    if c.show_vram
-        && let (Some(u), Some(t)) = (g.vram_used, g.vram_total)
-    {
-        mem("VRAM", crate::GPU_COLOR, u, t, None);
-    }
-    if c.show_ram && s.ram_total > 0.0 {
-        mem("RAM", crate::RAM_COLOR, s.ram_used, s.ram_total, s.ram_temp());
-    }
-    out
-}
 
 /// Ventana que cubre todo su monitor y no es el escritorio ni una ventana maximizada normal.
 fn fullscreen_monitor() -> Option<HMONITOR> {
@@ -143,7 +66,7 @@ fn blend(cov: u8, color: Rgb, bg_alpha: f32) -> u32 {
     a << 24 | ch(color[0]) << 16 | ch(color[1]) << 8 | ch(color[2])
 }
 
-unsafe fn draw(hwnd: HWND, rows: &[Row], cfg: &Config, mon: HMONITOR) {
+unsafe fn draw(hwnd: HWND, arrange: impl FnOnce(&dyn Fn(&str) -> f32, f32) -> Block, cfg: &Config, mon: HMONITOR) {
     unsafe {
         let (mut dx, mut dy) = (96, 96);
         GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
@@ -153,7 +76,7 @@ unsafe fn draw(hwnd: HWND, rows: &[Row], cfg: &Config, mon: HMONITOR) {
         let screen = GetDC(null_mut());
         let dc = CreateCompatibleDC(screen);
         let font = CreateFontW(
-            -px(15.0), 0, 0, 0, FW_SEMIBOLD as i32, 0, 0, 0,
+            -px(layout::FONT), 0, 0, 0, FW_SEMIBOLD as i32, 0, 0, 0,
             DEFAULT_CHARSET as u32, 0, 0, ANTIALIASED_QUALITY as u32, 0,
             wide("Segoe UI").as_ptr(),
         );
@@ -164,15 +87,8 @@ unsafe fn draw(hwnd: HWND, rows: &[Row], cfg: &Config, mon: HMONITOR) {
             GetTextExtentPoint32W(dc, w.as_ptr(), w.len() as i32, &mut z);
             z.cx
         };
-        // Columnas de ancho fijo para que los números no bailen.
-        let (pad, gap, line) = (px(9.0), px(12.0), px(21.0));
-        let mut right = [0i32; COLS];
-        let mut x = pad + width("VRAM");
-        for (r, t) in right.iter_mut().zip(["100%", "100°C", "888 W", "8.8 GHz"]) {
-            x += gap + width(t);
-            *r = x;
-        }
-        let (w, h) = (x + pad, line * rows.len() as i32 + pad);
+        let block = arrange(&|t| width(t) as f32, k);
+        let (w, h, line) = (block.w as i32, block.h as i32, block.line as i32);
 
         let mut bmi: BITMAPINFO = std::mem::zeroed();
         bmi.bmiHeader = BITMAPINFOHEADER {
@@ -192,22 +108,12 @@ unsafe fn draw(hwnd: HWND, rows: &[Row], cfg: &Config, mon: HMONITOR) {
             // Se dibuja en blanco sobre negro para obtener la cobertura del texto,
             // y se anota el color de cada tramo para teñirlo después.
             let mut spans: Vec<(i32, i32, i32, Rgb)> = vec![];
-            let mut put = |text: &str, x: i32, row: i32, color: Rgb, align_right: bool| {
-                let tw = width(text);
-                let x = if align_right { x - tw } else { x };
-                let t: Vec<u16> = text.encode_utf16().collect();
-                TextOutW(dc, x, pad / 2 + row * line, t.as_ptr(), t.len() as i32);
-                spans.push((row, x - 1, x + tw + 1, color));
-            };
-            for (i, r) in rows.iter().enumerate() {
-                let i = i as i32;
-                put(r.label, pad, i, r.color, false);
-                for (c, (text, color)) in r.cells.iter().enumerate() {
-                    put(text, right[c], i, *color, true);
-                }
-                if let Some(t) = &r.tail {
-                    put(t, right[COLS - 1], i, INK, true);
-                }
+            for c in &block.cells {
+                let (tw, row) = (width(&c.text), c.row as i32);
+                let x = if c.align_right { (c.x + c.w) as i32 - tw } else { c.x as i32 };
+                let t: Vec<u16> = c.text.encode_utf16().collect();
+                TextOutW(dc, x, block.top as i32 + row * line, t.as_ptr(), t.len() as i32);
+                spans.push((row, x - 1, x + tw + 1, c.color));
             }
             GdiFlush();
             let buf = std::slice::from_raw_parts_mut(bits.cast::<u32>(), (w * h) as usize);
@@ -217,22 +123,18 @@ unsafe fn draw(hwnd: HWND, rows: &[Row], cfg: &Config, mon: HMONITOR) {
                 let color = if cov == 0 {
                     INK
                 } else {
-                    let row = (y - pad / 2) / line;
+                    let row = (y - block.top as i32) / line;
                     spans.iter().find(|s| s.0 == row && x >= s.1 && x < s.2).map_or(INK, |s| s.3)
                 };
                 *p = blend(cov, color, cfg.opacity);
             }
 
             let m = monitor_rect(mon);
-            let off = px(12.0);
-            let (l, r) = (m.left + off, m.right - w - off);
-            let (t, b) = (m.top + off, m.bottom - h - off);
-            let pos = match cfg.corner {
-                Corner::TopLeft => POINT { x: l, y: t },
-                Corner::TopRight => POINT { x: r, y: t },
-                Corner::BottomLeft => POINT { x: l, y: b },
-                Corner::BottomRight => POINT { x: r, y: b },
+            let off = px(layout::MARGIN);
+            let at = |from: i32, to: i32, size: i32, t: f32| {
+                from + off + ((to - from - size - 2 * off).max(0) as f32 * t).round() as i32
             };
+            let pos = POINT { x: at(m.left, m.right, w, cfg.pos[0]), y: at(m.top, m.bottom, h, cfg.pos[1]) };
             let bf = BLENDFUNCTION {
                 BlendOp: AC_SRC_OVER as u8,
                 BlendFlags: 0,
@@ -276,7 +178,7 @@ pub fn run(shared: Arc<Shared>) {
         shared.hotkey_failed.store(!hotkey_ok, std::sync::atomic::Ordering::Relaxed);
         SetTimer(null_mut(), 0, 250, None);
 
-        let mut drawn: Option<(u64, Config, isize)> = None;
+        let mut drawn: Option<(u64, Config, isize, bool)> = None;
         let mut msg: MSG = std::mem::zeroed();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
             if msg.message == WM_HOTKEY {
@@ -298,7 +200,11 @@ pub fn run(shared: Arc<Shared>) {
             }
 
             let cfg = shared.config.lock().unwrap().clone();
-            let mon = if !cfg.overlay_enabled {
+            // «Ver en mi pantalla»: se muestra un momento aunque no haya ningún juego.
+            let testing = shared.test_until.lock().unwrap().is_some_and(|t| Instant::now() < t);
+            let mon = if testing {
+                Some(MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTOPRIMARY))
+            } else if !cfg.overlay_enabled {
                 None
             } else if cfg.only_fullscreen {
                 fullscreen_monitor()
@@ -306,19 +212,21 @@ pub fn run(shared: Arc<Shared>) {
                 fullscreen_monitor()
                     .or_else(|| Some(MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY)))
             };
-            let (seq, lines) = {
+            let (seq, now) = {
                 let st = shared.state.lock().unwrap();
-                (st.seq, rows(&st.now, &cfg))
+                (st.seq, st.now.clone())
             };
-            let Some(mon) = mon.filter(|_| seq > 0 && !lines.is_empty()) else {
+            let value = |i: layout::Item| if testing { Some(i.sample_value(&now)) } else { i.value(&now) };
+            let empty = !cfg.rows.iter().flatten().any(|i| value(*i).is_some());
+            let Some(mon) = mon.filter(|_| seq > 0 && !empty) else {
                 if drawn.take().is_some() {
                     ShowWindow(hwnd, SW_HIDE);
                 }
                 continue;
             };
-            let key = (seq, cfg, mon as isize);
+            let key = (seq, cfg, mon as isize, testing);
             if drawn.as_ref() != Some(&key) {
-                draw(hwnd, &lines, &key.1, mon);
+                draw(hwnd, |measure, k| layout::arrange(&key.1.rows, value, measure, k), &key.1, mon);
                 drawn = Some(key);
             }
             // Reafirma la posición: algunos juegos también se ponen "siempre encima".
@@ -340,18 +248,5 @@ mod tests {
             let p = blend(cov, [255; 3], 0.6);
             assert!((p & 0xFF) <= p >> 24);
         }
-    }
-
-    #[test]
-    fn rows_follow_toggles_and_missing_data() {
-        let s = Sample { ram_total: 32.0, ram_used: 16.0, ..Default::default() };
-        let mut c = Config::default();
-        // Sin GPU no hay fila de VRAM, pero CPU/GPU muestran guiones.
-        assert_eq!(rows(&s, &c).iter().map(|r| r.label).collect::<Vec<_>>(), ["CPU", "GPU", "RAM"]);
-        assert_eq!(rows(&s, &c)[0].cells[1].0, "–°C");
-        c.show_cpu = false;
-        c.show_gpu = false;
-        c.show_ram = false;
-        assert!(rows(&s, &c).is_empty());
     }
 }

@@ -1,8 +1,10 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
 mod config;
+mod editor;
 mod fps;
 mod install;
+mod layout;
 mod net;
 mod overlay;
 mod pawnio;
@@ -81,6 +83,8 @@ pub struct Shared {
     pub ctx: OnceLock<eframe::egui::Context>,
     pub hotkey_failed: AtomicBool,
     pub update: Mutex<update::Phase>,
+    /// Hasta cuándo mostrar el overlay de prueba.
+    pub test_until: Mutex<Option<std::time::Instant>>,
 }
 
 pub fn wide(s: &str) -> Vec<u16> {

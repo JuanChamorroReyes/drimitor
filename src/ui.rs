@@ -1,6 +1,7 @@
 //! Ventana principal.
 
-use crate::config::{Config, Corner};
+use crate::config::Config;
+use crate::editor::Editor;
 use crate::pawnio::Status;
 use crate::sensors::{HISTORY, Info, Sample};
 use crate::theme::{self, ACCENT, ICE, GRID, MUTED, SURFACE, heading};
@@ -8,10 +9,9 @@ use crate::update::{self, Phase};
 use crate::{Shared, level};
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, RichText, Sense, Stroke, Ui, ViewportCommand, vec2};
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 use std::time::Instant;
 
-const fn rgb(c: [u8; 3]) -> Color32 {
+pub const fn rgb(c: [u8; 3]) -> Color32 {
     Color32::from_rgb(c[0], c[1], c[2])
 }
 const CPU: Color32 = rgb(crate::CPU_COLOR);
@@ -28,6 +28,7 @@ enum Tab {
     Panel,
     Sensors,
     Overlay,
+    Settings,
 }
 
 pub struct App {
@@ -40,6 +41,7 @@ pub struct App {
     /// Versión que el usuario prefirió dejar para luego.
     later: Option<String>,
     banner: Option<Phase>,
+    editor: Editor,
 }
 
 type History = Vec<(Instant, Sample)>;
@@ -57,9 +59,9 @@ impl App {
             rounded: false,
             later: None,
             banner: None,
+            editor: Editor::default(),
             shared,
         }
-
     }
 }
 
@@ -83,7 +85,8 @@ impl eframe::App for App {
             egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| match self.tab {
                 Tab::Panel => self.panel(ui),
                 Tab::Sensors => self.sensors(ui),
-                Tab::Overlay => self.settings(ui, &mut cfg),
+                Tab::Overlay => self.editor.show(ui, &mut cfg, &self.shared),
+                Tab::Settings => self.settings(ui, &mut cfg),
             });
         });
         resize_edges(ui, full);
@@ -136,11 +139,12 @@ impl App {
             ui.add_space(12.0);
             ui.selectable_value(&mut self.tab, Tab::Panel, "Panel");
             ui.selectable_value(&mut self.tab, Tab::Sensors, "Sensores");
-            ui.selectable_value(&mut self.tab, Tab::Overlay, "Overlay y ajustes");
+            ui.selectable_value(&mut self.tab, Tab::Overlay, "Overlay");
+            ui.selectable_value(&mut self.tab, Tab::Settings, "Ajustes");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 // Acoplada a un lado, la ventana puede quedar muy angosta; sigue en su pestaña.
-                if ui.available_width() > 90.0 {
-                    ui.checkbox(&mut cfg.overlay_enabled, "Overlay").on_hover_text("Ctrl+Shift+F10");
+                if ui.available_width() > 140.0 {
+                    ui.checkbox(&mut cfg.overlay_enabled, "Activar overlay").on_hover_text("Ctrl+Shift+F10");
                 }
             });
         });
@@ -356,52 +360,6 @@ impl App {
     fn settings(&mut self, ui: &mut Ui, cfg: &mut Config) {
         card(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(heading("Overlay para juegos", 14.5));
-            ui.checkbox(&mut cfg.overlay_enabled, "Activar overlay");
-            if self.shared.hotkey_failed.load(Ordering::Relaxed) {
-                ui.label("Atención: otro programa ya usa Ctrl+Shift+F10; activa el overlay desde aquí.");
-            }
-            ui.add_enabled_ui(cfg.overlay_enabled, |ui| {
-                ui.radio_value(&mut cfg.only_fullscreen, true, "Solo con un juego o app a pantalla completa");
-                ui.radio_value(&mut cfg.only_fullscreen, false, "Siempre visible");
-                ui.add_space(6.0);
-                egui::Grid::new("overlay").num_columns(2).spacing([24.0, 10.0]).show(ui, |ui| {
-                    ui.label("Posición");
-                    let name = Corner::ALL.iter().find(|c| c.0 == cfg.corner).map_or("", |c| c.1);
-                    egui::ComboBox::from_id_salt("corner").selected_text(name).show_ui(ui, |ui| {
-                        for (c, n) in Corner::ALL {
-                            ui.selectable_value(&mut cfg.corner, c, n);
-                        }
-                    });
-                    ui.end_row();
-                    ui.label("Tamaño");
-                    ui.add(egui::Slider::new(&mut cfg.scale, 0.7..=2.5).step_by(0.1).suffix("×"));
-                    ui.end_row();
-                    ui.label("Opacidad del fondo");
-                    ui.add(egui::Slider::new(&mut cfg.opacity, 0.0..=1.0).step_by(0.05));
-                    ui.end_row();
-                    ui.label("Mostrar");
-                    ui.horizontal(|ui| {
-                        ui.checkbox(&mut cfg.show_fps, "FPS");
-                        ui.checkbox(&mut cfg.show_cpu, "CPU");
-                        ui.checkbox(&mut cfg.show_gpu, "GPU");
-                        ui.checkbox(&mut cfg.show_vram, "VRAM");
-                        ui.checkbox(&mut cfg.show_ram, "RAM");
-                    });
-                    ui.end_row();
-                });
-            });
-            ui.add_space(6.0);
-            ui.label(
-                RichText::new(
-                    "Si un juego antiguo no muestra el overlay, ponlo en «ventana sin bordes»: \
-                     la pantalla completa exclusiva tapa cualquier otra ventana.",
-                )
-                .color(MUTED),
-            );
-        });
-        card(ui, |ui| {
-            ui.set_width(ui.available_width());
             ui.label(heading("Lectura de sensores", 14.5));
             ui.horizontal(|ui| {
                 ui.label("Actualizar cada");
@@ -487,7 +445,7 @@ fn resize_edges(ui: &mut Ui, full: Rect) {
     }
 }
 
-fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+pub fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     egui::Frame::new().fill(SURFACE).corner_radius(8).inner_margin(14).show(ui, add).inner
 }
 

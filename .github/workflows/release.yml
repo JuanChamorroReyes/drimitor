@@ -27,6 +27,7 @@ jobs:
         run: |
           $v = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
           if ("v$v" -ne $env:GITHUB_REF_NAME) { throw "Etiqueta $env:GITHUB_REF_NAME, pero Cargo.toml dice $v" }
+          if ((Get-Content NOVEDADES.md -TotalCount 1) -ne "## Drimitor $v") { throw "NOVEDADES.md no es de la version $v" }
           "VERSION=$v" >> $env:GITHUB_ENV
       - run: rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal
       - run: cargo test --locked
@@ -37,7 +38,9 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: instalador
-          path: Drimitor-Setup-*.exe
+          path: |
+            Drimitor-Setup-*.exe
+            NOVEDADES.md
           if-no-files-found: error
           retention-days: 7
   # No ejecuta nada de terceros. El entorno "release" pide tu aprobacion.
@@ -62,4 +65,4 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           $setup = (Get-Item Drimitor-Setup-*.exe).Name
-          gh release create $env:GITHUB_REF_NAME $setup --verify-tag --title "Drimitor $($env:GITHUB_REF_NAME.TrimStart('v'))" --generate-notes
+          gh release create $env:GITHUB_REF_NAME $setup --verify-tag --title "Drimitor $($env:GITHUB_REF_NAME.TrimStart('v'))" --notes-file NOVEDADES.md

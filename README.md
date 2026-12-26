@@ -23,6 +23,8 @@ repositorio cuyo SHA-256 coincide con el que publica GitHub.
 ## Uso
 
 - **Ctrl+Shift+F10** activa o desactiva el overlay. El programa debe seguir abierto (puede estar minimizado).
+- En la pestaña **Overlay** arrastras el overlay al lugar de la pantalla que quieras y ordenas sus datos,
+  también arrastrando. **Ver en mi pantalla** lo muestra unos segundos sin abrir un juego.
 - `drimitor.exe --dump | more` imprime una lectura de todos los sensores.
 - La configuración se guarda en `%APPDATA%\Drimitor\config.json`.
 
@@ -47,7 +49,7 @@ Los FPS salen de los eventos ETW de Windows, sin tocar el proceso del juego.
 
 ## Publicar una versión
 
-1. Cambia `version` en `Cargo.toml`, compila (actualiza `Cargo.lock`) y haz commit.
+1. Cambia `version` en `Cargo.toml`, escribe las novedades en `NOVEDADES.md`, compila (actualiza `Cargo.lock`) y haz commit.
 2. `git tag v1.1.0` y `git push origin main v1.1.0`.
 
 GitHub Actions compila y, cuando lo apruebas, publica la Release. El repositorio debe ser público: si es privado, los
