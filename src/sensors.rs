@@ -83,7 +83,7 @@ impl Sample {
             ("GPU", "Frecuencia VRAM".into(), g.mem_mhz, "MHz"),
             ("GPU", "Ventilador".into(), g.fan, "%"),
             ("GPU", "VRAM usada".into(), g.vram_used, "GB"),
-            ("GPU", "FPS (app en primer plano)".into(), self.fps, "FPS"),
+            ("GPU", "FPS (primer plano)".into(), self.fps, "FPS"),
             ("RAM", "Temperatura".into(), self.ram_temp(), "°C"),
             ("RAM", "Usada".into(), Some(self.ram_used), "GB"),
             ("RAM", "Asignada (commit)".into(), Some(self.commit_used), "GB"),

@@ -5,7 +5,7 @@ use crate::Shared;
 use crate::config::Config;
 use crate::layout::{self, Block, Item, Rows, Target};
 use crate::sensors::Sample;
-use crate::theme::{self, ACCENT, GRID, ICE, INK, MUTED, PAGE, heading};
+use crate::theme::{self, ACCENT, ICE, INK, MUTED, PAGE, heading};
 use crate::ui::{card, rgb};
 use eframe::egui::{
     self, Align2, Color32, CursorIcon, FontId, Id, Key, Painter, Pos2, Rect, Response, RichText, Sense, Stroke,
@@ -41,8 +41,8 @@ impl Editor {
                 let w = ui.available_width() - side - 20.0;
                 ui.vertical(|ui| {
                     ui.set_width(w);
-                    ui.label(heading("Posición en la pantalla", 15.0));
-                    ui.label(RichText::new("Arrastra el overlay o haz clic donde lo quieras.").color(MUTED));
+                    ui.label(heading("Posición en la pantalla", 16.0));
+                    ui.label(RichText::new("Arrastra el overlay o haz clic donde lo quieras.").color(theme::muted()));
                     self.screen(ui, cfg, &now);
                 });
                 ui.add_space(10.0);
@@ -61,7 +61,7 @@ impl Editor {
                 "Si un juego antiguo no muestra el overlay, ponlo en «ventana sin bordes»: \
                  la pantalla completa exclusiva tapa cualquier otra ventana.",
             )
-            .color(MUTED),
+            .color(theme::muted()),
         );
     }
 
@@ -161,7 +161,9 @@ impl Editor {
         }
         let hot = ui.ctx().animate_bool_with_time(id.with("hot"), r.hovered() || r.dragged() || r.has_focus(), 0.15);
         p.rect_stroke(rect.expand(3.0), 3.0, (1.5, ICE.gamma_multiply(0.45 + 0.55 * hot)), StrokeKind::Outside);
-        ui.painter().rect_stroke(screen, 6.0, (1.0, GRID), StrokeKind::Outside);
+        // Tapa las esquinas rectas del paisaje.
+        ui.painter().rect_stroke(screen, 6.0, (3.0, theme::surface()), StrokeKind::Outside);
+        ui.painter().rect_stroke(screen, 6.0, (1.0, theme::grid()), StrokeKind::Outside);
         if r.dragged() {
             ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
         } else {
@@ -171,7 +173,7 @@ impl Editor {
 
     fn data(&mut self, ui: &mut Ui, cfg: &mut Config, now: &Sample) {
         ui.horizontal(|ui| {
-            ui.label(heading("Datos", 15.0));
+            ui.label(heading("Datos", 16.0));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let undo = ui.add_enabled(!self.undo.is_empty(), egui::Button::new("Deshacer")).on_hover_text("Ctrl+Z");
                 let key = ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::Z));
@@ -185,14 +187,14 @@ impl Editor {
                         self.set_rows(cfg, rows);
                     }
                 }
-                ui.label(RichText::new("Diseños listos").color(MUTED));
+                ui.label(RichText::new("Diseños listos").color(theme::muted()));
             });
         });
         ui.label(
             RichText::new(
                 "Arrastra cada dato a su sitio. Con la etiqueta de color mueves todo el grupo; si lo sueltas fuera, se quita.",
             )
-            .color(MUTED),
+            .color(theme::muted()),
         );
 
         let removing = self.canvas(ui, cfg, now);
@@ -202,7 +204,7 @@ impl Editor {
                 ui.spacing_mut().item_spacing.x = 7.0;
                 for g in groups {
                     let mut items = Item::ALL.into_iter().filter(|i| i.group() == *g).peekable();
-                    let color = items.peek().map_or(INK, |i| rgb(i.color()));
+                    let color = items.peek().map_or(theme::ink(), |i| theme::readable(rgb(i.color())));
                     let (label, _) = ui.allocate_exact_size(vec2(42.0, 30.0), Sense::hover());
                     ui.painter().text(label.left_center(), Align2::LEFT_CENTER, g, theme::title(13.5), color);
                     for item in items {
@@ -338,7 +340,7 @@ impl Editor {
 }
 
 fn options(ui: &mut Ui, cfg: &mut Config, shared: &Shared) {
-    ui.label(heading("Cómo se ve", 15.0));
+    ui.label(heading("Cómo se ve", 16.0));
     ui.checkbox(&mut cfg.overlay_enabled, "Activar overlay (Ctrl+Shift+F10)");
     if shared.hotkey_failed.load(Ordering::Relaxed) {
         ui.label("Otro programa ya usa Ctrl+Shift+F10; activa el overlay desde aquí.");
@@ -391,25 +393,28 @@ fn drop_target(b: &Block, rows: &Rows, at: Vec2) -> Target {
 }
 
 fn chip(ui: &mut Ui, item: Item, on: bool) -> Response {
-    let galley = ui.painter().layout_no_wrap(item.name().into(), FontId::proportional(13.5), INK);
+    let galley = ui.painter().layout_no_wrap(item.name().into(), FontId::proportional(13.5), Color32::PLACEHOLDER);
     let (rect, _) = ui.allocate_exact_size(vec2(galley.size().x + 40.0, 30.0), Sense::hover());
     let r = ui.interact(rect, Id::unique(("chip", item)), Sense::click_and_drag());
     let name = format!("{} {}", item.group(), item.name());
     r.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, &name));
     let hot = ui.ctx().animate_bool_with_time(r.id.with("hot"), r.hovered() || r.has_focus(), 0.12);
     let t = ui.ctx().animate_bool_with_time(r.id.with("on"), on, 0.16);
+    // Encendido va sobre azul, así que el texto es blanco en los dos modos.
+    let front = theme::ink().lerp_to_gamma(INK, t);
     let p = ui.painter();
-    p.rect_filled(rect, 15.0, PAGE.lerp_to_gamma(ACCENT, t * 0.75).lerp_to_gamma(ICE, hot * 0.12));
-    p.rect_stroke(rect, 15.0, (1.0, GRID.lerp_to_gamma(ICE, (t * 0.4 + hot * 0.6).min(1.0))), StrokeKind::Inside);
+    let strength = if theme::light() { 1.0 } else { 0.75 };
+    p.rect_filled(rect, 15.0, theme::page().lerp_to_gamma(ACCENT, t * strength).lerp_to_gamma(ICE, hot * 0.12));
+    p.rect_stroke(rect, 15.0, (1.0, theme::grid().lerp_to_gamma(ICE, (t * 0.4 + hot * 0.6).min(1.0))), StrokeKind::Inside);
     let c = rect.left_center() + vec2(17.0, 0.0);
-    let line = Stroke::new(1.8, if on { INK } else { MUTED });
+    let line = Stroke::new(1.8, if on { front } else { theme::muted() });
     if on {
         p.line(vec![c + vec2(-4.5, 0.0), c + vec2(-1.5, 3.5), c + vec2(4.5, -3.5)], line);
     } else {
         p.hline(c.x - 4.5..=c.x + 4.5, c.y, line);
         p.vline(c.x, c.y - 4.5..=c.y + 4.5, line);
     }
-    p.galley(pos2(rect.left() + 28.0, rect.center().y - galley.size().y / 2.0), galley, INK);
+    p.galley(pos2(rect.left() + 28.0, rect.center().y - galley.size().y / 2.0), galley, front);
     let r = r.on_hover_cursor(CursorIcon::PointingHand);
     if r.dragged() { r } else { r.on_hover_text(if on { "Clic para quitarlo" } else { "Clic para añadirlo, o arrástralo" }) }
 }

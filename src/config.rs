@@ -18,6 +18,8 @@ pub struct Config {
     pub scale: f32,
     pub opacity: f32,
     pub check_updates: bool,
+    /// Modo claro en la ventana; el overlay no cambia.
+    pub light: bool,
     /// Datos del overlay, fila por fila.
     pub rows: Rows,
 }
@@ -32,6 +34,7 @@ impl Default for Config {
             scale: 1.0,
             opacity: 0.6,
             check_updates: true,
+            light: false,
             rows: layout::preset(0),
         }
     }

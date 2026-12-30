@@ -25,6 +25,7 @@ repositorio cuyo SHA-256 coincide con el que publica GitHub.
 - **Ctrl+Shift+F10** activa o desactiva el overlay. El programa debe seguir abierto (puede estar minimizado).
 - En la pestaña **Overlay** arrastras el overlay al lugar de la pantalla que quieras y ordenas sus datos,
   también arrastrando. **Ver en mi pantalla** lo muestra unos segundos sin abrir un juego.
+- El botón del **sol** o la **luna**, arriba a la derecha, cambia entre modo claro y oscuro.
 - `drimitor.exe --dump | more` imprime una lectura de todos los sensores.
 - La configuración se guarda en `%APPDATA%\Drimitor\config.json`.
 
@@ -65,6 +66,10 @@ y el resto de w64devkit en `%USERPROFILE%\w64devkit` para incrustar el icono.
 [PawnIO.Modules](https://github.com/namazso/PawnIO.Modules) 0.2.12, sin modificar, con licencia
 LGPL-2.1 (`assets/PawnIO-modules-LICENSE.txt`).
 
+La letra es [Geist](https://github.com/vercel/geist-font) 1.10.0, con licencia SIL OFL 1.1
+(`assets/Geist-OFL.txt`). `tools/geist-tabular.pl` le activa las cifras de ancho fijo.
+
 ## Licencia
 
-[MIT](LICENSE). Los módulos de PawnIO incluidos en `assets` conservan la suya (LGPL-2.1).
+[MIT](LICENSE). Los módulos de PawnIO incluidos en `assets` conservan la suya (LGPL-2.1), igual que la
+fuente Geist (OFL-1.1).

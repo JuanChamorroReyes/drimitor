@@ -5,7 +5,7 @@
 
 use crate::config::Config;
 use crate::layout::{self, Block, INK, Rgb};
-use crate::{Shared, wide};
+use crate::{Shared, theme, wide};
 use std::ptr::{null, null_mut};
 use std::sync::Arc;
 use std::time::Instant;
@@ -78,7 +78,7 @@ unsafe fn draw(hwnd: HWND, arrange: impl FnOnce(&dyn Fn(&str) -> f32, f32) -> Bl
         let font = CreateFontW(
             -px(layout::FONT), 0, 0, 0, FW_SEMIBOLD as i32, 0, 0, 0,
             DEFAULT_CHARSET as u32, 0, 0, ANTIALIASED_QUALITY as u32, 0,
-            wide("Segoe UI").as_ptr(),
+            wide(theme::GEIST_SEMIBOLD_NAME).as_ptr(),
         );
         let old_font = SelectObject(dc, font);
         let width = |s: &str| {
@@ -155,6 +155,10 @@ unsafe fn draw(hwnd: HWND, arrange: impl FnOnce(&dyn Fn(&str) -> f32, f32) -> Bl
 
 pub fn run(shared: Arc<Shared>) {
     unsafe {
+        // Solo para este proceso; si fallara, Windows usa otra fuente.
+        let font = theme::GEIST_SEMIBOLD;
+        let mut added = 0;
+        AddFontMemResourceEx(font.as_ptr().cast(), font.len() as u32, null(), &raw mut added);
         let class = wide(CLASS);
         let inst = GetModuleHandleW(null());
         let mut wc: WNDCLASSW = std::mem::zeroed();
