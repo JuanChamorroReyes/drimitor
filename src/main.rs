@@ -6,16 +6,19 @@ mod fps;
 mod install;
 mod layout;
 mod net;
+mod news;
 mod overlay;
 mod pawnio;
+mod pet;
 mod sensors;
 mod setup;
 mod theme;
+mod tray;
 mod ui;
 mod update;
 
 use std::ptr::{null, null_mut};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicIsize};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use windows_sys::Win32::Foundation::*;
@@ -83,6 +86,9 @@ pub struct Shared {
     pub ctx: OnceLock<eframe::egui::Context>,
     pub hotkey_failed: AtomicBool,
     pub update: Mutex<update::Phase>,
+    /// Monitor en el que se está viendo el overlay, o 0.
+    pub screen: AtomicIsize,
+    pub pet: Mutex<pet::State>,
     /// Hasta cuándo mostrar el overlay de prueba.
     pub test_until: Mutex<Option<std::time::Instant>>,
 }
@@ -129,7 +135,7 @@ pub fn relaunch_as_admin() -> bool {
             null_mut(),
             wide("runas").as_ptr(),
             wide(&exe.to_string_lossy()).as_ptr(),
-            null(),
+            wide("--wait").as_ptr(),
             null(),
             SW_SHOWNORMAL,
         )
@@ -137,8 +143,9 @@ pub fn relaunch_as_admin() -> bool {
     r as isize > 32
 }
 
-/// Una sola instancia. Espera un poco por si la anterior se está cerrando para elevarse.
-fn acquire_instance() -> bool {
+/// Una sola instancia. Si ya hay otra, se muestra esa. `wait`: la anterior se está
+/// cerrando para elevarse, así que solo hay que esperar.
+fn acquire_instance(wait: bool) -> bool {
     for _ in 0..15 {
         unsafe {
             let h = CreateMutexW(null(), 0, wide("Local\\DrimitorInstance").as_ptr());
@@ -148,6 +155,9 @@ fn acquire_instance() -> bool {
             }
             if !h.is_null() {
                 CloseHandle(h);
+            }
+            if !wait && tray::show_other() {
+                return false;
             }
         }
         std::thread::sleep(Duration::from_millis(200));
@@ -192,7 +202,7 @@ fn main() -> eframe::Result {
     if has("--setup") || name.to_string_lossy().to_lowercase().contains("setup") {
         return setup::run(setup::Mode::Install);
     }
-    if !acquire_instance() {
+    if !acquire_instance(has("--wait")) {
         unsafe {
             let w = our_window(&wide(TITLE));
             if !w.is_null() {
@@ -217,6 +227,10 @@ fn main() -> eframe::Result {
     let s = shared.clone();
     std::thread::spawn(move || overlay::run(s));
     let s = shared.clone();
+    std::thread::spawn(move || tray::run(s));
+    let s = shared.clone();
+    std::thread::spawn(move || pet::run(s));
+    let s = shared.clone();
     std::thread::spawn(move || update::watch(s));
     let minimized = has("--minimized");
 
@@ -229,6 +243,7 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
     let r = eframe::run_native(TITLE, options, Box::new(move |cc| Ok(Box::new(ui::App::new(cc, shared, minimized)))));
+    tray::remove();
     if is_admin() {
         fps::stop();
     }

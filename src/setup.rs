@@ -275,7 +275,7 @@ impl Setup {
                 }
                 ui.add_space(8.0);
                 theme::toggle_card(ui, &mut self.options.desktop, "Acceso directo en el escritorio", "Para abrirlo rápidamente.");
-                theme::toggle_card(ui, &mut self.options.autostart, "Iniciar con Windows", "Se abre minimizado al iniciar sesión.");
+                theme::toggle_card(ui, &mut self.options.autostart, "Iniciar con Windows", "Se abre en segundo plano, junto al reloj.");
                 if self.had_driver {
                     text(ui, "El driver de temperaturas (PawnIO) ya está instalado.");
                 } else {

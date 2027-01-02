@@ -1,6 +1,7 @@
 //! Preferencias del usuario, guardadas en %APPDATA%\Drimitor\config.json.
 
 use crate::layout::{self, Item, Rows};
+use crate::pet::{self, Follow};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::io::Write;
@@ -20,6 +21,17 @@ pub struct Config {
     pub check_updates: bool,
     /// Modo claro en la ventana; el overlay no cambia.
     pub light: bool,
+    /// Al cerrar la ventana, seguir junto al reloj en lugar de terminar.
+    pub tray: bool,
+    /// Ya se explicó dónde queda el programa al cerrarlo.
+    pub tray_hint: bool,
+    /// Última versión cuyas novedades se vieron; vacía si es anterior a la 1.3.0.
+    pub seen: String,
+    /// Animación del usuario junto al overlay.
+    pub pet: bool,
+    pub pet_pos: [f32; 2],
+    pub pet_size: f32,
+    pub pet_follow: Follow,
     /// Datos del overlay, fila por fila.
     pub rows: Rows,
 }
@@ -35,25 +47,48 @@ impl Default for Config {
             opacity: 0.6,
             check_updates: true,
             light: false,
+            tray: true,
+            tray_hint: false,
+            seen: crate::update::CURRENT.into(),
+            pet: false,
+            pet_pos: [1.0, 1.0],
+            pet_size: 110.0,
+            pet_follow: Follow::default(),
             rows: layout::preset(0),
         }
     }
 }
 
-fn path() -> Option<PathBuf> {
-    Some(PathBuf::from(std::env::var_os("APPDATA")?).join("Drimitor").join("config.json"))
+pub fn dir() -> Option<PathBuf> {
+    Some(PathBuf::from(std::env::var_os("APPDATA")?).join("Drimitor"))
+}
+
+/// Escribe un archivo en la carpeta de datos, entero o nada.
+pub fn write(name: &str, bytes: &[u8]) -> bool {
+    let Some(dir) = dir() else { return false };
+    let _ = std::fs::create_dir_all(&dir);
+    // Puede correr como administrador: no se escribe a través de un enlace.
+    if std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_symlink()) {
+        return false;
+    }
+    let tmp = dir.join(name).with_extension("tmp");
+    let _ = std::fs::remove_file(&tmp);
+    let done = std::fs::File::create_new(&tmp).and_then(|mut f| f.write_all(bytes));
+    done.is_ok() && std::fs::rename(&tmp, dir.join(name)).is_ok()
 }
 
 /// Adapta configuraciones de la 1.0.0 (esquina y filas fijas) y descarta datos que
 /// esta versión no conozca, sin perder el resto de las preferencias.
 fn upgrade(v: &mut Value) {
     let Some(o) = v.as_object_mut() else { return };
+    let before_clock = !o.contains_key("seen");
+    o.entry("seen").or_insert("".into());
     if !o.contains_key("pos") && let Some(corner) = o.get("corner").and_then(Value::as_str) {
         let x = corner.ends_with("Right") as u8;
         let y = corner.starts_with("Bottom") as u8;
         o.insert("pos".into(), serde_json::json!([x, y]));
     }
-    let rows: Rows = match o.get("rows").and_then(Value::as_array) {
+    let mut rows: Rows = match o.get("rows").and_then(Value::as_array) {
         Some(rows) => {
             let item = |i: &Value| serde_json::from_value::<Item>(i.clone()).ok();
             rows.iter().filter_map(Value::as_array).map(|r| r.iter().filter_map(item).collect()).collect()
@@ -63,6 +98,16 @@ fn upgrade(v: &mut Value) {
             layout::preset(0).into_iter().filter(|r| !hidden(r[0].group())).collect()
         }
     };
+    // Quien usaba un diseño listo recibe su versión con la hora; los propios no se tocan.
+    if before_clock {
+        let bare = |r: Rows| -> Rows {
+            let plain = |r: Vec<Item>| r.into_iter().filter(|i| i.group() != "HORA").collect::<Vec<_>>();
+            r.into_iter().map(plain).filter(|r| !r.is_empty()).collect()
+        };
+        if let Some(new) = (0..layout::PRESETS.len()).map(layout::preset).find(|p| bare(p.clone()) == rows) {
+            rows = new;
+        }
+    }
     o.insert("rows".into(), serde_json::json!(rows));
 }
 
@@ -74,34 +119,23 @@ impl Config {
     }
 
     pub fn load() -> Self {
-        let mut c: Config = path()
-            .and_then(|p| std::fs::read_to_string(p).ok())
+        let mut c: Config = dir()
+            .and_then(|d| std::fs::read_to_string(d.join("config.json")).ok())
             .and_then(|s| Self::parse(&s))
             .unwrap_or_default();
         c.interval_ms = c.interval_ms.clamp(250, 5000);
         c.scale = c.scale.clamp(0.7, 2.5);
         c.opacity = c.opacity.clamp(0.0, 1.0);
         c.pos = c.pos.map(|p| p.clamp(0.0, 1.0));
+        c.pet_pos = c.pet_pos.map(|p| p.clamp(0.0, 1.0));
+        c.pet_size = c.pet_size.clamp(*pet::SIZES.start(), *pet::SIZES.end());
         layout::tidy(&mut c.rows);
         c
     }
 
     pub fn save(&self) {
-        let Some(p) = path() else { return };
-        if let Some(dir) = p.parent() {
-            let _ = std::fs::create_dir_all(dir);
-            // Puede correr como administrador: no se escribe a través de un enlace.
-            if std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_symlink()) {
-                return;
-            }
-        }
         if let Ok(s) = serde_json::to_string_pretty(self) {
-            let tmp = p.with_extension("tmp");
-            let _ = std::fs::remove_file(&tmp);
-            let done = std::fs::File::create_new(&tmp).and_then(|mut f| f.write_all(s.as_bytes()));
-            if done.is_ok() {
-                let _ = std::fs::rename(&tmp, p);
-            }
+            write("config.json", s.as_bytes());
         }
     }
 }
@@ -114,8 +148,20 @@ mod tests {
     fn upgrades_old_settings() {
         let c = Config::parse(r#"{"corner":"BottomRight","scale":1.5,"show_ram":false,"show_fps":false}"#).unwrap();
         assert_eq!((c.pos, c.scale), ([1.0, 1.0], 1.5));
-        assert_eq!(c.rows.iter().map(|r| r[0].group()).collect::<Vec<_>>(), ["CPU", "GPU", "VRAM"]);
-        assert_eq!(Config::parse("{}").unwrap(), Config::default());
+        assert_eq!(c.rows.iter().map(|r| r[0].group()).collect::<Vec<_>>(), ["CPU", "GPU", "VRAM", "HORA"]);
+        assert_eq!(Config::parse("{}").unwrap(), Config { seen: String::new(), ..Default::default() });
+    }
+
+    #[test]
+    fn ready_made_layouts_get_the_clock_once() {
+        let old = r#"{"rows":[["Fps"],["CpuUsage","CpuTemp"],["GpuUsage","GpuTemp"]]}"#;
+        let mut c = Config::parse(old).unwrap();
+        assert_eq!(c.rows, layout::preset(1));
+        // Si después se quita, no vuelve.
+        c.rows.pop();
+        assert_eq!(Config::parse(&serde_json::to_string(&c).unwrap()).unwrap(), c);
+        let own = Config::parse(r#"{"rows":[["GpuTemp","Fps"]]}"#).unwrap();
+        assert_eq!(own.rows, [[Item::GpuTemp, Item::Fps]]);
     }
 
     #[test]

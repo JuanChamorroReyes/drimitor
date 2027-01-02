@@ -31,15 +31,17 @@ pub enum Item {
     RamUsage,
     RamTemp,
     RamUsed,
+    Clock,
+    Played,
 }
 use Item::*;
 
 pub type Rows = Vec<Vec<Item>>;
 
 impl Item {
-    pub const ALL: [Item; 15] = [
+    pub const ALL: [Item; 17] = [
         Fps, FrameTime, CpuUsage, CpuTemp, CpuPower, CpuClock, GpuUsage, GpuTemp, GpuPower, GpuClock,
-        VramUsage, VramUsed, RamUsage, RamTemp, RamUsed,
+        VramUsage, VramUsed, RamUsage, RamTemp, RamUsed, Clock, Played,
     ];
 
     /// Etiqueta que antecede al dato en el overlay.
@@ -50,6 +52,7 @@ impl Item {
             GpuUsage | GpuTemp | GpuPower | GpuClock => "GPU",
             VramUsage | VramUsed => "VRAM",
             RamUsage | RamTemp | RamUsed => "RAM",
+            Clock | Played => "HORA",
         }
     }
 
@@ -71,6 +74,8 @@ impl Item {
             CpuPower | GpuPower => "Consumo",
             CpuClock | GpuClock => "Frecuencia",
             VramUsed | RamUsed => "Gigas en uso",
+            Clock => "Hora actual",
+            Played => "Tiempo de juego",
         }
     }
 
@@ -84,13 +89,15 @@ impl Item {
             CpuPower | GpuPower => "888 W",
             CpuClock | GpuClock => "8.8 GHz",
             VramUsed | RamUsed => "88.8 / 88.8 GB",
+            Clock => "88:88",
+            Played => "88 h 88 min",
         }
     }
 
     /// Los datos largos, al final de su fila, se alinean al borde derecho sin
     /// ensanchar la columna de los demás.
     fn floats(self) -> bool {
-        matches!(self, FrameTime | VramUsed | RamUsed)
+        matches!(self, FrameTime | VramUsed | RamUsed | Played)
     }
 
     /// `None` si ahora no hay nada que mostrar (FPS sin juego, VRAM sin GPU…).
@@ -124,6 +131,8 @@ impl Item {
             RamTemp => s.ram_temp().and_then(|t| temp(Some(t), crate::RAM_LIMITS)),
             RamUsed if s.ram_total > 0.0 => gb(s.ram_used, s.ram_total),
             RamUsage | RamUsed => None,
+            Clock => Some((clock(), INK)),
+            Played => s.played.map(|t| (duration(t), INK)),
         }
     }
 
@@ -135,10 +144,26 @@ impl Item {
                 FrameTime => "6.9 ms",
                 VramUsage | RamUsage => "50%",
                 RamTemp => "45°C",
+                Played => "1 h 20 min",
                 _ => "8.0 / 16.0 GB",
             };
             (t.into(), INK)
         })
+    }
+}
+
+/// Hora actual, en 12 o 24 horas según esté configurado Windows.
+fn clock() -> String {
+    use windows_sys::Win32::Globalization::{GetTimeFormatEx, TIME_NOSECONDS};
+    let mut b = [0u16; 32];
+    let n = unsafe { GetTimeFormatEx(std::ptr::null(), TIME_NOSECONDS, std::ptr::null(), std::ptr::null(), b.as_mut_ptr(), b.len() as i32) };
+    String::from_utf16_lossy(&b[..(n - 1).max(0) as usize])
+}
+
+fn duration(t: std::time::Duration) -> String {
+    match t.as_secs() / 60 {
+        m if m < 60 => format!("{m} min"),
+        m => format!("{} h {:02} min", m / 60, m % 60),
     }
 }
 
@@ -149,9 +174,10 @@ pub const PRESETS: [(&str, &[&[Item]]); 4] = [
         &[GpuUsage, GpuTemp, GpuPower, GpuClock],
         &[VramUsage, VramUsed],
         &[RamUsage, RamTemp, RamUsed],
+        &[Clock, Played],
     ]),
-    ("Compacto", &[&[Fps], &[CpuUsage, CpuTemp], &[GpuUsage, GpuTemp]]),
-    ("Barra", &[&[Fps, CpuUsage, CpuTemp, GpuUsage, GpuTemp, VramUsage, RamUsage]]),
+    ("Compacto", &[&[Fps], &[CpuUsage, CpuTemp], &[GpuUsage, GpuTemp], &[Clock]]),
+    ("Barra", &[&[Fps, CpuUsage, CpuTemp, GpuUsage, GpuTemp, VramUsage, RamUsage, Clock]]),
     ("Solo FPS", &[&[Fps]]),
 ];
 
@@ -249,12 +275,13 @@ pub fn arrange(
         let mut cells: Vec<Cell> = vec![];
         for (index, &item) in row.iter().enumerate() {
             let Some((text, color)) = value(item) else { continue };
+            // La hora en formato de 12 horas es más larga que su modelo.
+            let w = measure(item.widest()).max(measure(&text));
             let cell = Cell {
-                text, color, item, index,
+                text, color, item, index, w,
                 label: false,
                 row: table.len(),
                 x: 0.0,
-                w: measure(item.widest()),
                 align_right: true,
             };
             if cells.last().is_none_or(|c| c.item.group() != item.group()) {
@@ -329,9 +356,10 @@ mod tests {
         let b = block(&preset(0), &s);
         // Sin juego ni GPU no hay FPS ni VRAM, pero CPU y GPU muestran guiones.
         let labels: Vec<_> = b.cells.iter().filter(|c| c.label).map(|c| c.text.as_str()).collect();
-        assert_eq!(labels, ["CPU", "GPU", "RAM"]);
+        assert_eq!(labels, ["CPU", "GPU", "RAM", "HORA"]);
         assert_eq!(b.cells[2].text, "–°C");
-        assert_eq!(b.cells.last().unwrap().row, 2);
+        assert_eq!(b.cells.last().unwrap().row, 3);
+        assert_eq!(b.cells.last().unwrap().item, Clock);
         assert!(block(&vec![], &s).cells.is_empty());
         assert!(Item::ALL.iter().all(|i| !i.sample_value(&s).0.is_empty()));
     }
@@ -348,6 +376,13 @@ mod tests {
             }
             assert!(b.cells.iter().all(|c| c.x + c.w <= b.w));
         }
+    }
+
+    #[test]
+    fn times() {
+        let t = |m: u64| duration(std::time::Duration::from_secs(m * 60 + 59));
+        assert_eq!([t(0), t(59), t(65), t(600)], ["0 min", "59 min", "1 h 05 min", "10 h 00 min"]);
+        assert!(clock().contains(|c: char| c.is_ascii_digit()) && !clock().contains('\0'));
     }
 
     #[test]

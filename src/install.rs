@@ -167,7 +167,9 @@ fn lock_self(me: &Path) -> std::io::Result<Option<fs::File>> {
 pub fn delete_settings() {
     if let Some(p) = std::env::var_os("APPDATA") {
         let dir = PathBuf::from(p).join("Drimitor");
-        let _ = fs::remove_file(dir.join("config.json"));
+        for name in ["config.json", crate::pet::FILE] {
+            let _ = fs::remove_file(dir.join(name));
+        }
         let _ = fs::remove_dir(dir);
     }
 }

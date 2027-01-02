@@ -3,6 +3,7 @@
 
 use crate::Shared;
 use crate::config::Config;
+use crate::pet::{self, Follow, Player, Step};
 use crate::layout::{self, Block, Item, Rows, Target};
 use crate::sensors::Sample;
 use crate::theme::{self, ACCENT, ICE, INK, MUTED, PAGE, heading};
@@ -11,10 +12,13 @@ use eframe::egui::{
     self, Align2, Color32, CursorIcon, FontId, Id, Key, Painter, Pos2, Rect, Response, RichText, Sense, Stroke,
     StrokeKind, Ui, Vec2, pos2, vec2,
 };
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 const DANGER: Color32 = Color32::from_rgb(0xFF, 0x7A, 0x7A);
+/// La textura entera.
+const FULL: Rect = Rect { min: Pos2::ZERO, max: pos2(1.0, 1.0) };
 const TEST: Duration = Duration::from_secs(6);
 
 struct Drag {
@@ -29,11 +33,20 @@ pub struct Editor {
     /// Punto por el que se agarró el overlay en la miniatura.
     grab: Vec2,
     undo: Vec<(Rows, [f32; 2])>,
+    player: Player,
+    /// Dónde quedó la miniatura y cuánto se redujo.
+    screen: Option<(Rect, f32)>,
+    pet_grab: Vec2,
+    /// Cuadro de la animación ya cargado, y de qué animación es.
+    shown: Option<(Arc<pet::Animation>, usize, egui::TextureHandle)>,
+    /// Exigencia fingida, para ver cómo reacciona la animación.
+    pretend: Option<f32>,
 }
 
 impl Editor {
-    pub fn show(&mut self, ui: &mut Ui, cfg: &mut Config, shared: &Shared) {
+    pub fn show(&mut self, ui: &mut Ui, cfg: &mut Config, shared: &Arc<Shared>) {
         let now = shared.state.lock().unwrap().now.clone();
+        let step = self.play(ui, cfg, shared, &now);
         card(ui, |ui| {
             ui.set_width(ui.available_width());
             let side = 300.0;
@@ -44,6 +57,9 @@ impl Editor {
                     ui.label(heading("Posición en la pantalla", 16.0));
                     ui.label(RichText::new("Arrastra el overlay o haz clic donde lo quieras.").color(theme::muted()));
                     self.screen(ui, cfg, &now);
+                    if let (true, Some(s)) = (cfg.pet, &step) {
+                        self.pet_on_screen(ui, cfg, s);
+                    }
                 });
                 ui.add_space(10.0);
                 ui.vertical(|ui| {
@@ -55,6 +71,10 @@ impl Editor {
         card(ui, |ui| {
             ui.set_width(ui.available_width());
             self.data(ui, cfg, &now);
+        });
+        card(ui, |ui| {
+            ui.set_width(ui.available_width());
+            self.pet(ui, cfg, shared, step.as_ref());
         });
         ui.label(
             RichText::new(
@@ -79,6 +99,130 @@ impl Editor {
         }
     }
 
+    /// Avanza la animación y deja cargado el cuadro que toca.
+    fn play(&mut self, ui: &Ui, cfg: &Config, shared: &Shared, now: &Sample) -> Option<Step> {
+        let Some(a) = shared.pet.lock().unwrap().animation.clone() else {
+            self.shown = None;
+            return None;
+        };
+        let step = self.player.step(&a, self.pretend.unwrap_or_else(|| cfg.pet_follow.load(now)));
+        match &mut self.shown {
+            Some((of, frame, _)) if Arc::ptr_eq(of, &a) && *frame == step.frame => {}
+            Some((of, frame, texture)) => {
+                texture.set(a.egui_image(step.frame), egui::TextureOptions::LINEAR);
+                (*of, *frame) = (a, step.frame);
+            }
+            None => {
+                let t = ui.ctx().load_texture("pet", a.egui_image(step.frame), egui::TextureOptions::LINEAR);
+                self.shown = Some((a, step.frame, t));
+            }
+        }
+        ui.ctx().request_repaint_after(step.next);
+        Some(step)
+    }
+
+    /// La animación en la miniatura, que también se arrastra.
+    fn pet_on_screen(&mut self, ui: &mut Ui, cfg: &mut Config, step: &Step) {
+        let (Some((a, _, texture)), Some((screen, zoom))) = (&self.shown, self.screen) else { return };
+        let area = screen.shrink(layout::MARGIN * zoom);
+        let size = Vec2::from(a.fit(cfg.pet_size)) * zoom;
+        let free = (area.size() - size).max(Vec2::splat(0.01));
+        let rect = Rect::from_min_size(area.min + free * Vec2::from(cfg.pet_pos), size);
+        let id = Id::unique("pet-position");
+        let r = ui.interact(rect.expand(3.0).intersect(screen), id, Sense::drag());
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Mover la animación"));
+        if r.drag_started() {
+            self.pet_grab = ui.input(|i| i.pointer.press_origin()).map_or(Vec2::ZERO, |o| o - rect.min);
+        }
+        if r.dragged() && let Some(m) = ui.input(|i| i.pointer.latest_pos()) {
+            let t = ((m - self.pet_grab - area.min) / free).clamp(Vec2::ZERO, Vec2::splat(1.0));
+            cfg.pet_pos = [t.x, t.y];
+        }
+        let p = ui.painter().with_clip_rect(screen.intersect(ui.clip_rect()));
+        let at = rect.translate(Vec2::from(step.shake) * 3.0 * zoom);
+        p.image(texture.id(), at, FULL, Color32::WHITE);
+        let hot = ui.ctx().animate_bool_with_time(id.with("hot"), r.hovered() || r.dragged(), 0.15);
+        p.rect_stroke(rect.expand(2.0), 3.0, (1.5, ICE.gamma_multiply(0.45 + 0.55 * hot)), StrokeKind::Outside);
+        r.on_hover_cursor(CursorIcon::Grab);
+    }
+
+    fn pet(&mut self, ui: &mut Ui, cfg: &mut Config, shared: &Arc<Shared>, step: Option<&Step>) {
+        if let Some(path) = ui.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_path_buf())) {
+            pet::choose(shared, Some(path));
+        }
+        let (busy, error) = {
+            let st = shared.pet.lock().unwrap();
+            (st.busy, st.error)
+        };
+        ui.horizontal(|ui| {
+            ui.label(heading("Tu animación", 16.0));
+            if step.is_some() {
+                ui.add_space(8.0);
+                ui.checkbox(&mut cfg.pet, "Mostrar en el overlay");
+            }
+        });
+        let text = "Un GIF, PNG animado o WebP con fondo transparente acompaña al overlay: va tranquilo con el PC en reposo y se agita cuando está casi a tope.";
+        ui.add(egui::Label::new(RichText::new(text).color(theme::muted())).wrap());
+        ui.add_space(4.0);
+        ui.horizontal_top(|ui| {
+            if let (Some(step), Some((a, _, texture))) = (step, &self.shown) {
+                let (rect, _) = ui.allocate_exact_size(vec2(150.0, 150.0), Sense::hover());
+                let p = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+                scene(&p, rect, 0.35);
+                let size = Vec2::from(a.fit(118.0));
+                let at = Rect::from_center_size(rect.center() + Vec2::from(step.shake) * 3.0, size);
+                p.image(texture.id(), at, FULL, Color32::WHITE);
+                ui.add_space(10.0);
+            }
+            ui.vertical(|ui| {
+                ui.horizontal(|ui| {
+                    let text = match (busy, step) {
+                        (true, _) => "Abriendo…",
+                        (_, None) => "Elegir animación",
+                        _ => "Cambiar",
+                    };
+                    if ui.add_enabled(!busy, egui::Button::new(text)).clicked() {
+                        pet::choose(shared, None);
+                    }
+                    if step.is_some() && ui.add_enabled(!busy, egui::Button::new("Quitar")).clicked() {
+                        pet::forget(shared);
+                        cfg.pet = false;
+                    }
+                    ui.label(RichText::new("También puedes soltar el archivo aquí.").color(theme::muted()));
+                });
+                if let Some(e) = error {
+                    ui.label(RichText::new(e).color(theme::readable(DANGER)));
+                }
+                if step.is_none() {
+                    return;
+                }
+                let name = |ui: &mut Ui, t: &str| {
+                    ui.allocate_ui_with_layout(vec2(96.0, 26.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.set_min_size(vec2(96.0, 26.0));
+                        ui.label(t);
+                    });
+                };
+                ui.horizontal(|ui| {
+                    name(ui, "Tamaño");
+                    ui.spacing_mut().slider_width = 200.0;
+                    ui.add(egui::Slider::new(&mut cfg.pet_size, pet::SIZES).step_by(5.0).fixed_decimals(0).suffix(" px"));
+                });
+                ui.horizontal(|ui| {
+                    name(ui, "Sigue a");
+                    for (f, n) in Follow::ALL {
+                        ui.selectable_value(&mut cfg.pet_follow, f, n);
+                    }
+                });
+                ui.horizontal(|ui| {
+                    name(ui, "Vista previa");
+                    for (v, n) in [(None, "En vivo"), (Some(0.0), "En reposo"), (Some(0.5), "Normal"), (Some(1.0), "A tope")] {
+                        ui.selectable_value(&mut self.pretend, v, n);
+                    }
+                });
+            });
+        });
+    }
+
     /// Miniatura del monitor con el overlay a su tamaño y en su sitio reales.
     fn screen(&mut self, ui: &mut Ui, cfg: &mut Config, now: &Sample) {
         let monitor = ui.input(|i| i.viewport().monitor_size).filter(|m| m.x > 100.0 && m.y > 100.0);
@@ -89,6 +233,7 @@ impl Editor {
         let p = ui.painter().with_clip_rect(screen.intersect(ui.clip_rect()));
         scene(&p, screen, 0.0);
 
+        self.screen = Some((screen, zoom));
         let k = cfg.scale * zoom;
         // Se reparte a tamaño real y se reduce, para redondear igual que el overlay.
         let block = block(ui, cfg, now, cfg.scale);
@@ -199,7 +344,7 @@ impl Editor {
 
         let removing = self.canvas(ui, cfg, now);
 
-        for groups in [&["FPS", "CPU"][..], &["GPU", "VRAM"], &["RAM"]] {
+        for groups in [&["FPS", "CPU"][..], &["GPU", "VRAM"], &["RAM", "HORA"]] {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 7.0;
                 for g in groups {
@@ -274,7 +419,7 @@ impl Editor {
             if self.drag.is_none() {
                 let note = match c.item {
                     _ if c.label => "Arrastra para mover el grupo".to_string(),
-                    Item::Fps | Item::FrameTime => format!("{name}: solo aparece dentro de un juego"),
+                    Item::Fps | Item::FrameTime | Item::Played => format!("{name}: solo aparece dentro de un juego"),
                     _ => name,
                 };
                 r.on_hover_text(note);
@@ -458,7 +603,7 @@ mod tests {
         ctx: egui::Context,
         editor: Editor,
         cfg: Config,
-        shared: Shared,
+        shared: Arc<Shared>,
         time: f64,
     }
 
@@ -466,7 +611,7 @@ mod tests {
         fn new() -> Self {
             let ctx = egui::Context::default();
             theme::apply(&ctx);
-            let mut b = Bench { ctx, editor: Editor::default(), cfg: Config::default(), shared: Shared::default(), time: 0.0 };
+            let mut b = Bench { ctx, editor: Editor::default(), cfg: Config::default(), shared: Arc::new(Shared::default()), time: 0.0 };
             b.frame(vec![]);
             b.frame(vec![]);
             b
@@ -531,7 +676,7 @@ mod tests {
         assert_eq!(b.cfg.rows[1], [CpuTemp, CpuUsage, CpuPower, CpuClock, GpuTemp]);
         // La etiqueta lleva el grupo entero a una fila nueva al final.
         let label = b.rect(Id::unique(("cell", CpuTemp, true)));
-        let to = b.cell(RamUsed).center_bottom() + vec2(0.0, 6.0);
+        let to = b.cell(Clock).center_bottom() + vec2(0.0, 6.0);
         b.drag(label.center(), to);
         assert_eq!(b.cfg.rows.last().unwrap(), &[CpuTemp, CpuUsage, CpuPower, CpuClock]);
         assert_eq!(b.cfg.rows[1], [GpuTemp]);
@@ -571,6 +716,34 @@ mod tests {
             b.frame(vec![]);
             assert_eq!(b.cfg.rows, rows);
         }
+    }
+
+    #[test]
+    fn dragging_the_animation() {
+        let mut b = Bench::new();
+        let gif = {
+            use image::{Delay, Frame, Rgba, RgbaImage};
+            let mut out = vec![];
+            let mut e = image::codecs::gif::GifEncoder::new(&mut out);
+            for c in [0, 255] {
+                let img = RgbaImage::from_pixel(8, 8, Rgba([c, 0, 0, 255]));
+                e.encode_frame(Frame::from_parts(img, 0, 0, Delay::from_numer_denom_ms(50, 1))).unwrap();
+            }
+            drop(e);
+            out
+        };
+        b.shared.pet.lock().unwrap().animation = pet::decode(&gif).ok().map(Arc::new);
+        b.cfg.pet = true;
+        let id = Id::unique("pet-position");
+        let start = b.rect(id).center();
+        b.drag(start, start - vec2(150.0, 90.0));
+        let [x, y] = b.cfg.pet_pos;
+        assert!(x > 0.1 && x < 0.9 && y > 0.1 && y < 0.9, "{x} {y}");
+        // El overlay no se mueve con ella.
+        assert_eq!(b.cfg.pos, [0.0, 0.0]);
+        let from = b.rect(id).center();
+        b.drag(from, pos2(-5000.0, -5000.0));
+        assert_eq!(b.cfg.pet_pos, [0.0, 0.0]);
     }
 
     #[test]

@@ -6,7 +6,7 @@ use crate::pawnio::Status;
 use crate::sensors::{HISTORY, Info, Sample};
 use crate::theme::{self, ACCENT, heading};
 use crate::update::{self, Phase};
-use crate::{Shared, level};
+use crate::{Shared, level, news, tray};
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, RichText, Sense, Stroke, Ui, ViewportCommand, vec2};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -41,6 +41,11 @@ pub struct App {
     admin: bool,
     logo: egui::TextureHandle,
     minimize: bool,
+    /// Ocultar la ventana en la próxima vuelta.
+    hide: bool,
+    /// Cerrar de verdad, aunque esté activado el segundo plano.
+    quit: bool,
+    news: bool,
     rounded: bool,
     /// Versión que el usuario prefirió dejar para luego.
     later: Option<String>,
@@ -59,7 +64,11 @@ type Series = (&'static str, Color32, fn(&Sample) -> Option<f64>);
 
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, shared: Arc<Shared>, minimize: bool) -> Self {
-        theme::set_light(shared.config.lock().unwrap().light);
+        let news = {
+            let c = shared.config.lock().unwrap();
+            theme::set_light(c.light);
+            c.seen != update::CURRENT
+        };
         theme::apply(&cc.egui_ctx);
         let _ = shared.ctx.set(cc.egui_ctx.clone());
         Self {
@@ -67,6 +76,9 @@ impl App {
             admin: crate::is_admin(),
             logo: theme::logo(&cc.egui_ctx, true),
             minimize,
+            hide: false,
+            quit: false,
+            news,
             rounded: false,
             later: None,
             banner: None,
@@ -81,12 +93,38 @@ impl App {
 }
 
 impl eframe::App for App {
+    /// Corre también con la ventana minimizada u oculta.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if std::mem::take(&mut self.hide) {
+            tray::hide_window();
+        }
+        let close = ctx.input(|i| i.viewport().close_requested());
+        if close && !self.quit && tray::ready() {
+            let cfg = {
+                let mut c = self.shared.config.lock().unwrap();
+                if !c.tray {
+                    return;
+                }
+                if std::mem::replace(&mut c.tray_hint, true) { None } else { Some(c.clone()) }
+            };
+            if let Some(cfg) = cfg {
+                cfg.save();
+                tray::hint();
+            }
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            self.hide = true;
+            ctx.request_repaint();
+        }
+    }
+
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let before = self.shared.config.lock().unwrap().clone();
         let mut cfg = before.clone();
 
         if std::mem::take(&mut self.minimize) {
             ui.ctx().send_viewport_cmd(ViewportCommand::Minimized(true));
+            self.hide = cfg.tray && tray::ready();
+            ui.ctx().request_repaint();
         }
         if !self.rounded {
             self.rounded = crate::round_corners(crate::TITLE);
@@ -106,6 +144,10 @@ impl eframe::App for App {
             });
         });
         resize_edges(ui, full);
+        if self.news && self.ready.is_some() && news::show(ui, &self.logo) {
+            self.news = false;
+            cfg.seen = update::CURRENT.into();
+        }
         if let Some(w) = &self.wipe {
             w.paint(ui.ctx(), full);
         }
@@ -317,6 +359,9 @@ impl App {
                     self.later = None;
                     update::check(&self.shared, true);
                 }
+                if ui.button("Ver novedades").clicked() {
+                    self.news = true;
+                }
                 let status = match phase {
                     Phase::Checking => "Buscando…".to_string(),
                     Phase::UpToDate => "Tienes la última versión.".into(),
@@ -399,7 +444,7 @@ impl App {
     }
 
     /// Explica qué falta para leer la temperatura de la CPU.
-    fn temp_notice(&self, ui: &mut Ui, status: &Status) {
+    fn temp_notice(&mut self, ui: &mut Ui, status: &Status) {
         if *status == Status::Ok {
             return;
         }
@@ -422,6 +467,7 @@ impl App {
                         if ui.button("Reiniciar como administrador").clicked()
                             && crate::relaunch_as_admin()
                         {
+                            self.quit = true;
                             ui.ctx().send_viewport_cmd(ViewportCommand::Close);
                         }
                     }
@@ -507,6 +553,13 @@ impl App {
                 });
             });
             self.update_settings(&mut c[1], cfg);
+            card(&mut c[1], |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(heading("Al cerrar la ventana", 16.0));
+                ui.checkbox(&mut cfg.tray, "Seguir en segundo plano");
+                let text = "Drimitor queda en los iconos ocultos, junto al reloj, y el overlay sigue funcionando.";
+                ui.add(egui::Label::new(RichText::new(text).color(theme::muted())).halign(egui::Align::Min).wrap());
+            });
         });
     }
 }

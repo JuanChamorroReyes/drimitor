@@ -8,10 +8,12 @@ use crate::layout::{self, Block, INK, Rgb};
 use crate::{Shared, theme, wide};
 use std::ptr::{null, null_mut};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::SystemInformation::GetSystemTimeAsFileTime;
+use windows_sys::Win32::System::Threading::{GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
 use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
@@ -47,13 +49,56 @@ fn fullscreen_monitor() -> Option<HMONITOR> {
     }
 }
 
-fn monitor_rect(mon: HMONITOR) -> RECT {
+/// Cuánto lleva abierto el programa en primer plano.
+fn played() -> Option<Duration> {
+    unsafe {
+        let w = GetForegroundWindow();
+        let mut class = [0u16; 32];
+        let len = GetClassNameW(w, class.as_mut_ptr(), class.len() as i32).max(0) as usize;
+        // Las apps de la Tienda van dentro de un marco de Windows, abierto desde mucho antes.
+        if String::from_utf16_lossy(&class[..len]) == "ApplicationFrameWindow" {
+            return None;
+        }
+        let mut pid = 0;
+        GetWindowThreadProcessId(w, &mut pid);
+        age(pid)
+    }
+}
+
+/// Tiempo desde que se abrió un proceso.
+fn age(pid: u32) -> Option<Duration> {
+    unsafe {
+        let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if p.is_null() {
+            return None;
+        }
+        let mut t: [FILETIME; 5] = std::mem::zeroed();
+        let [start, end, kernel, user, now] = &mut t;
+        let ok = GetProcessTimes(p, start, end, kernel, user) != 0;
+        CloseHandle(p);
+        GetSystemTimeAsFileTime(now);
+        let ticks = |t: &FILETIME| (t.dwHighDateTime as u64) << 32 | t.dwLowDateTime as u64;
+        // FILETIME cuenta de 100 en 100 nanosegundos.
+        ok.then(|| Duration::from_micros(ticks(now).saturating_sub(ticks(start)) / 10))
+    }
+}
+
+pub fn monitor_rect(mon: HMONITOR) -> RECT {
     unsafe {
         let mut mi: MONITORINFO = std::mem::zeroed();
         mi.cbSize = size_of::<MONITORINFO>() as u32;
         GetMonitorInfoW(mon, &mut mi);
         mi.rcMonitor
     }
+}
+
+/// Esquina superior izquierda de algo de tamaño `size` situado en `pos` (0 a 1), con margen.
+pub fn place(m: RECT, size: (i32, i32), pos: [f32; 2], k: f32) -> POINT {
+    let off = (layout::MARGIN * k).round() as i32;
+    let at = |from: i32, to: i32, size: i32, t: f32| {
+        from + off + ((to - from - size - 2 * off).max(0) as f32 * t).round() as i32
+    };
+    POINT { x: at(m.left, m.right, size.0, pos[0]), y: at(m.top, m.bottom, size.1, pos[1]) }
 }
 
 /// Mezcla texto (cobertura 0-255) sobre fondo translúcido; devuelve BGRA premultiplicado.
@@ -129,12 +174,7 @@ unsafe fn draw(hwnd: HWND, arrange: impl FnOnce(&dyn Fn(&str) -> f32, f32) -> Bl
                 *p = blend(cov, color, cfg.opacity);
             }
 
-            let m = monitor_rect(mon);
-            let off = px(layout::MARGIN);
-            let at = |from: i32, to: i32, size: i32, t: f32| {
-                from + off + ((to - from - size - 2 * off).max(0) as f32 * t).round() as i32
-            };
-            let pos = POINT { x: at(m.left, m.right, w, cfg.pos[0]), y: at(m.top, m.bottom, h, cfg.pos[1]) };
+            let pos = place(monitor_rect(mon), (w, h), cfg.pos, k);
             let bf = BLENDFUNCTION {
                 BlendOp: AC_SRC_OVER as u8,
                 BlendFlags: 0,
@@ -186,18 +226,9 @@ pub fn run(shared: Arc<Shared>) {
         let mut msg: MSG = std::mem::zeroed();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
             if msg.message == WM_HOTKEY {
-                let cfg = {
-                    let mut c = shared.config.lock().unwrap();
-                    c.overlay_enabled ^= true;
-                    c.clone()
-                };
-                cfg.save();
-                if let Some(ctx) = shared.ctx.get() {
-                    ctx.request_repaint();
-                }
+                crate::tray::toggle_overlay(&shared);
             } else if msg.hwnd == hwnd && msg.message == WM_QUIT_APP {
-                crate::fps::stop();
-                std::process::exit(0);
+                crate::tray::quit();
             } else if msg.message != WM_TIMER || !msg.hwnd.is_null() {
                 DispatchMessageW(&msg);
                 continue;
@@ -206,20 +237,24 @@ pub fn run(shared: Arc<Shared>) {
             let cfg = shared.config.lock().unwrap().clone();
             // «Ver en mi pantalla»: se muestra un momento aunque no haya ningún juego.
             let testing = shared.test_until.lock().unwrap().is_some_and(|t| Instant::now() < t);
+            let game = if testing || cfg.overlay_enabled { fullscreen_monitor() } else { None };
             let mon = if testing {
                 Some(MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTOPRIMARY))
             } else if !cfg.overlay_enabled {
                 None
             } else if cfg.only_fullscreen {
-                fullscreen_monitor()
+                game
             } else {
-                fullscreen_monitor()
-                    .or_else(|| Some(MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY)))
+                game.or_else(|| Some(MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY)))
             };
-            let (seq, now) = {
+            shared.screen.store(mon.map_or(0, |m| m as isize), std::sync::atomic::Ordering::Relaxed);
+            let (seq, mut now) = {
                 let st = shared.state.lock().unwrap();
                 (st.seq, st.now.clone())
             };
+            if game.is_some() {
+                now.played = played();
+            }
             let value = |i: layout::Item| if testing { Some(i.sample_value(&now)) } else { i.value(&now) };
             let empty = !cfg.rows.iter().flatten().any(|i| value(*i).is_some());
             let Some(mon) = mon.filter(|_| seq > 0 && !empty) else {
@@ -243,6 +278,14 @@ pub fn run(shared: Arc<Shared>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn age_of_a_process() {
+        std::thread::sleep(Duration::from_millis(50));
+        let t = age(std::process::id()).unwrap();
+        assert!(t >= Duration::from_millis(50) && t < Duration::from_secs(600), "{t:?}");
+        assert!(age(u32::MAX).is_none());
+    }
 
     #[test]
     fn blend_is_premultiplied() {

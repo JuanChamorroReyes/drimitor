@@ -51,6 +51,8 @@ pub struct Sample {
     pub ram_temps: Vec<f64>,
     /// De la aplicación en primer plano.
     pub fps: Option<f64>,
+    /// Tiempo desde que se abrió el juego; lo completa el overlay.
+    pub played: Option<Duration>,
     pub commit_used: f64,
     pub commit_total: f64,
     pub disk_read: Option<f64>,

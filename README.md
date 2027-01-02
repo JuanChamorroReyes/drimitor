@@ -22,9 +22,14 @@ repositorio cuyo SHA-256 coincide con el que publica GitHub.
 
 ## Uso
 
-- **Ctrl+Shift+F10** activa o desactiva el overlay. El programa debe seguir abierto (puede estar minimizado).
+- **Ctrl+Shift+F10** activa o desactiva el overlay. El programa debe seguir abierto o en segundo plano.
 - En la pestaña **Overlay** arrastras el overlay al lugar de la pantalla que quieras y ordenas sus datos,
   también arrastrando. **Ver en mi pantalla** lo muestra unos segundos sin abrir un juego.
+- Al cerrar con la **X**, Drimitor sigue en los iconos ocultos, junto al reloj. Para cerrarlo del todo, haz clic
+  derecho en su icono y elige **Salir**. Se puede cambiar en **Ajustes**.
+- El overlay también muestra la **hora** y cuánto llevas en el juego.
+- En **Overlay > Tu animación** puedes añadir un GIF, PNG animado o WebP con fondo transparente. Se mueve más rápido
+  cuanto más exigido está el PC, y tiembla cuando está casi a tope.
 - El botón del **sol** o la **luna**, arriba a la derecha, cambia entre modo claro y oscuro.
 - `drimitor.exe --dump | more` imprime una lectura de todos los sensores.
 - La configuración se guarda en `%APPDATA%\Drimitor\config.json`.
